@@ -2,6 +2,8 @@
 
 MoeKoo RS 是一个使用 Rust 与 Tauri 编写的模块化 ACG 桌面客户端，包含本地收藏、Bangumi 在线浏览与 ASMR 本地音频播放。它既能扫描本地 ACG 目录、建立 SQLite 收藏库，也能直接搜索和浏览 Bangumi 条目，并把在线资料绑定到本地收藏。默认启动桌面窗口，原有终端界面保留在 `--tui` 后面。
 
+仓库：[soysauces/moe-koo-rs](https://github.com/soysauces/moe-koo-rs)
+
 Bangumi 与 ASMR 的公开内容默认免登录。侧栏底部账号中心按模块展示登录状态、支持方式和权限；各模块使用独立凭据，登录或退出一个模块不会影响其他模块。Bangumi 账号、密码和验证码只在其官方页面填写，ASMR 密码只用于本次认证请求。
 
 ## 功能
@@ -14,6 +16,8 @@ Bangumi 与 ASMR 的公开内容默认免登录。侧栏底部账号中心按模
 - Bangumi 在线搜索、五类独立首页（分类精选 / 热门排行 / 最近更新 / 完整分页）、详情与章节浏览
 - Bangumi 官方网页账号密码登录入口、iPhone 扫码打开登录页、个人访问令牌验证、登录状态恢复与失效自动降级
 - ASMR 原生浏览与搜索、作品音轨与字幕配对、本地音频播放、VTT / SRT / LRC / ASS / SSA 字幕和自动简体中文翻译
+- 仅监听回环地址、使用随机令牌和受限文件路径的内置媒体服务，支持音频拖动与 Range 请求
+- 本地字幕解析与译文覆盖层，保留原文并支持单行失败提示和清空
 - 统一账号中心：按模块展示登录状态、登录方式、权限和失效原因；Bangumi 与 ASMR 独立登录、独立退出
 - ASMR 浏览、作品、字幕、音频和翻译缓存永久保留，正常访问不联网刷新；点击模块内刷新按钮才主动更新
 - Bangumi 放送日历内嵌于“Bangumi 浏览”的动画首页，通过现有“放送日历”按钮展开或收起，按 UTC+8 显示周一到周日
@@ -30,7 +34,7 @@ cargo run -- D:\ACG
 # 直接启动 MoeKoo RS 桌面窗口
 cargo run
 
-# 通过本地代理访问 Bangumi 和封面
+# 通过本地代理访问 Bangumi、ASMR、封面与翻译服务
 cargo run -- --proxy http://127.0.0.1:7897
 
 # 使用旧版终端界面
@@ -63,7 +67,7 @@ cargo run -- --probe
 | `--lookup <关键词>` | 按本地标题清洗规则匹配一条 Bangumi 动画 |
 | `--search <关键词>` | 搜索 Bangumi 并打印前 10 条，不开 TUI |
 | `--subject <ID>` | 打印 Bangumi 条目详情与章节，不开 TUI |
-| `--proxy <地址>` | 访问 Bangumi 和封面用的代理，也可用 `MOE_KOO_RS_PROXY` |
+| `--proxy <地址>` | 在线 API、封面与翻译服务使用的代理，也可用 `MOE_KOO_RS_PROXY` |
 | `--no-cover` | 关闭旧版终端封面预览 |
 | `--tui` | 使用旧版终端界面；默认启动 Tauri 桌面窗口 |
 | `--probe` | 打印终端图片协议后退出 |
@@ -72,7 +76,21 @@ cargo run -- --probe
 
 默认数据库位于 `%LOCALAPPDATA%\moe-koo-rs\moe-koo-rs\data\moe-koo-rs.db`，可用 `MOE_KOO_RS_DB` 或 `--db` 覆盖。如果新数据库尚不存在、旧版 `%LOCALAPPDATA%\bangumi-rs\bangumi-rs\data\bangumi-rs.db` 仍存在，则自动继续使用旧库，已有收藏不会因改名而丢失；新建数据库后可使用 `--db <旧库路径>` 显式切换。主要数据表为 `items`、`roots`、`metadata`、`meta`、`api_cache`；`items.watched_json` 保存单集已看序号，封面缓存在数据库同目录的 `covers\` 下。
 
-启动本地视图不依赖网络。切换到 Bangumi 在线视图后才会请求公开 API；网络不可用时会显示错误提示，本地收藏仍可正常使用。
+本地收藏视图不依赖网络。进入 Bangumi 或 ASMR 在线模块后，首次浏览、搜索、详情、字幕、音频或翻译请求会访问相应在线服务；ASMR 已缓存的内容和已有译文会直接复用。网络不可用时会显示错误提示或使用缓存，本地收藏仍可正常使用。
+
+## 构建与运行
+
+从源码构建需要 Rust 稳定版工具链；Windows 桌面端需要系统已安装 Microsoft Edge WebView2 Runtime。首次启动若提示缺少运行时，请先安装 WebView2。
+
+```powershell
+# 安装依赖并构建发布版
+cargo build --release
+
+# 直接运行生成的可执行文件
+.\target\release\moe-koo-rs.exe
+```
+
+发布版可执行文件默认启动 MoeKoo RS 桌面窗口，无需单独启动开发服务器。Linux 桌面构建还需要 GTK、WebKitGTK 等 Tauri 系统依赖。
 
 ## 桌面端使用
 
@@ -100,6 +118,27 @@ cargo run -- --probe
 ### ASMR 账号登录
 
 在 ASMR 卡片中输入账号和密码并登录。密码只传给 ASMR 认证接口，不写入源码、数据库、浏览器存储或日志；仅保存服务端返回的访问令牌。ASMR 公开作品通常无需登录，账号能力与 Bangumi 完全独立。
+
+### ASMR 缓存与媒体播放
+
+ASMR 的缓存位于应用数据目录，也就是主数据库所在目录：
+
+| 数据 | 位置 |
+| --- | --- |
+| 浏览与作品元数据 | `数据目录\asmr\metadata` |
+| 已下载音频 | `数据目录\asmr\media` |
+| 已下载字幕 | `数据目录\asmr\subtitles` |
+| 字幕翻译结果 | `数据目录\translation-cache.db` |
+
+这些缓存不会因启动时间或 TTL 自动删除。再次打开已缓存的页面、作品、音轨、字幕和相同翻译时会优先使用本地数据；点击模块内的刷新按钮才会主动请求最新内容，退出 ASMR 账号也不会删除媒体缓存。
+
+音频由内置媒体服务提供，服务仅绑定 `127.0.0.1` 的临时端口，使用随机访问令牌，并把可访问路径限制在已注册的缓存文件内，不提供目录浏览。这样 WebView 可以播放本地音频，同时不必把整个缓存目录开放为静态站点。
+
+### 字幕翻译与隐私
+
+字幕文件在本地解析，支持 VTT、SRT、LRC、ASS 和 SSA。自动翻译只发送需要翻译的字幕文本；命中本地翻译缓存、原文已是目标语言时不会请求在线服务。需要联网时，客户端优先调用 Google Translate，失败后尝试 MyMemory；单行失败会保留原文，不影响其他字幕或音频播放。
+
+自动翻译会把字幕原文发送给上述第三方服务。如果不想上传字幕文本，请关闭自动翻译，仅使用本地字幕。翻译结果保存在本地 `translation-cache.db`，其中缓存键基于文本哈希，不直接以原始字幕作为文件名。
 
 ## 旧版终端键位
 
@@ -243,7 +282,9 @@ src/
 ├── auth_center.rs 模块认证适配器、统一状态契约与按模块退出
 ├── bangumi.rs  Bangumi API、令牌请求头、标题清洗、在线任务与章节解析
 ├── asmr.rs     ASMR API、独立令牌、作品音轨与永久缓存
+├── subtitle.rs VTT / SRT / LRC / ASS / SSA 字幕解析与时间轴规范化
 ├── translation.rs 字幕翻译服务与永久翻译缓存
+├── media_server.rs 回环媒体服务、随机令牌、路径约束与 Range 请求
 ├── cover.rs    图片协议探测、封面下载解码、磁盘缓存与渲染
 ├── desktop.rs  Tauri 状态、IPC 命令、桌面 DTO 与后台任务
 ├── app.rs      旧版 TUI 双视图状态机、搜索筛选、按键和滚动
