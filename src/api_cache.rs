@@ -20,6 +20,14 @@ struct Cached<T> {
 
 impl ApiCache {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with_pruning(path, true)
+    }
+
+    pub fn open_permanent(path: &Path) -> Result<Self> {
+        Self::open_with_pruning(path, false)
+    }
+
+    fn open_with_pruning(path: &Path, prune: bool) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("创建缓存目录失败: {}", parent.display()))?;
@@ -41,8 +49,47 @@ impl ApiCache {
         let cache = Self {
             conn: Mutex::new(conn),
         };
-        cache.prune()?;
+        if prune {
+            cache.prune()?;
+        }
         Ok(cache)
+    }
+
+    pub fn fetch_permanent<T, F>(&self, key: &str, fetch: F) -> Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        F: FnOnce() -> Result<T>,
+    {
+        self.fetch_cached(key, false, fetch)
+    }
+
+    pub fn refresh_permanent<T, F>(&self, key: &str, fetch: F) -> Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        F: FnOnce() -> Result<T>,
+    {
+        self.fetch_cached(key, true, fetch)
+    }
+
+    fn fetch_cached<T, F>(&self, key: &str, force: bool, fetch: F) -> Result<T>
+    where
+        T: DeserializeOwned + Serialize,
+        F: FnOnce() -> Result<T>,
+    {
+        let cached = self.get::<T>(key).ok().flatten();
+        if !force && cached.is_some() {
+            return Ok(cached.expect("cached value").value);
+        }
+        match fetch() {
+            Ok(value) => {
+                let _ = self.put(key, &value);
+                Ok(value)
+            }
+            Err(error) => match cached {
+                Some(entry) => Ok(entry.value),
+                None => Err(error),
+            },
+        }
     }
 
     pub fn fetch<T, F>(&self, key: &str, ttl: Duration, fetch: F) -> Result<T>
@@ -269,6 +316,53 @@ mod tests {
         {
             let cache = ApiCache::open(&path).unwrap();
             assert!(cache.get::<u32>("expired").unwrap().is_none());
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn permanent_cache_ignores_age_until_manual_refresh() {
+        let cache = ApiCache::in_memory().unwrap();
+        cache
+            .put_at("asmr", &"cached".to_string(), now_secs() - MAX_AGE_SECS * 2)
+            .unwrap();
+        let calls = std::cell::Cell::new(0);
+
+        let value: String = cache
+            .fetch_permanent("asmr", || {
+                calls.set(calls.get() + 1);
+                Ok("network".to_string())
+            })
+            .unwrap();
+        assert_eq!(value, "cached");
+        assert_eq!(calls.get(), 0);
+
+        let refreshed: String = cache
+            .refresh_permanent("asmr", || {
+                calls.set(calls.get() + 1);
+                Ok("network".to_string())
+            })
+            .unwrap();
+        assert_eq!(refreshed, "network");
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn opening_permanent_cache_does_not_prune_old_entries() {
+        let path = std::env::temp_dir().join(format!(
+            "moe-koo-rs-cache-permanent-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let cache = ApiCache::open_permanent(&path).unwrap();
+            cache
+                .put_at("asmr", &1u32, now_secs() - MAX_AGE_SECS - 1)
+                .unwrap();
+        }
+        {
+            let cache = ApiCache::open_permanent(&path).unwrap();
+            assert_eq!(cache.get::<u32>("asmr").unwrap().unwrap().value, 1);
         }
         let _ = std::fs::remove_file(&path);
     }

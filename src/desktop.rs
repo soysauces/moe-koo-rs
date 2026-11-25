@@ -7,10 +7,15 @@ use base64::Engine;
 use reqwest::blocking::Client as HttpClient;
 use serde::Serialize;
 
+use crate::asmr;
 use crate::auth;
-use crate::bangumi::{BangumiUser, CalendarDay, Client, Episode, Meta, SearchPage};
+use crate::auth_center::{AuthCenter, AuthUser, ModuleAuthStatus};
+use crate::bangumi::{CalendarDay, Client, Episode, Meta, SearchPage};
 use crate::db::Db;
+use crate::media_server::MediaServer;
 use crate::model::{Item, Kind, WatchStatus};
+use crate::subtitle::Subtitle;
+use crate::translation::Translator;
 
 type CommandResult<T> = Result<T, String>;
 
@@ -21,9 +26,12 @@ pub struct DesktopState {
     db_path: PathBuf,
     roots: Vec<PathBuf>,
     status: Option<String>,
-    auth_error: Option<String>,
     bangumi: Arc<Client>,
     covers: Arc<HttpClient>,
+    asmr: Arc<asmr::Client>,
+    auth_center: Arc<AuthCenter>,
+    media_server: Arc<MediaServer>,
+    translator: Arc<Translator>,
 }
 
 #[derive(Clone, Serialize)]
@@ -34,26 +42,6 @@ pub struct AppInfo {
     status: Option<String>,
     db_path: String,
     auth_error: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthStatus {
-    pub token_stored: bool,
-    pub user: Option<BangumiUser>,
-    pub error: Option<String>,
-    pub checked_at: Option<i64>,
-}
-
-impl AuthStatus {
-    fn signed_out(error: Option<String>, checked_at: Option<i64>) -> Self {
-        Self {
-            token_stored: false,
-            user: None,
-            error,
-            checked_at,
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -145,6 +133,29 @@ pub struct SubjectDetail {
     episode_error: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsmrBrowseResult {
+    pub items: Vec<asmr::AsmrWork>,
+    pub total: u64,
+    pub page: u32,
+    pub page_size: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsmrPlayback {
+    pub url: String,
+    pub cached: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsmrSubtitle {
+    pub cues: Vec<crate::subtitle::Cue>,
+    pub language: Option<String>,
+}
+
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
@@ -226,7 +237,7 @@ pub fn app_info(state: tauri::State<'_, Mutex<DesktopState>>) -> CommandResult<A
         roots: path_strings(&state.roots),
         status: state.status.clone(),
         db_path: display_path(&state.db_path),
-        auth_error: state.auth_error.clone(),
+        auth_error: state.auth_center.startup_error("bangumi"),
     })
 }
 
@@ -239,7 +250,7 @@ pub async fn bootstrap(state: tauri::State<'_, Mutex<DesktopState>>) -> CommandR
             roots: path_strings(&state.roots),
             status: state.status.clone(),
             db_path: display_path(&state.db_path),
-            auth_error: state.auth_error.clone(),
+            auth_error: state.auth_center.startup_error("bangumi"),
         };
         (info, state.db_path.clone())
     };
@@ -446,66 +457,42 @@ pub async fn unbind_local(
 }
 
 #[tauri::command]
-pub async fn auth_status(
+pub async fn auth_overview(
     state: tauri::State<'_, Mutex<DesktopState>>,
-) -> CommandResult<AuthStatus> {
-    let (client, stored_error) = {
-        let state = lock_state(&state)?;
-        (state.bangumi.clone(), state.auth_error.clone())
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        if !client.has_access_token() {
-            match auth::load_token() {
-                Ok(Some(token)) => client.set_access_token(Some(token)),
-                Ok(None) => {
-                    return Ok(AuthStatus::signed_out(
-                        client.auth_error().or(stored_error),
-                        client.auth_checked_at(),
-                    ));
-                }
-                Err(error) => {
-                    return Ok(AuthStatus::signed_out(
-                        Some(error.to_string()),
-                        client.auth_checked_at(),
-                    ));
-                }
-            }
-        }
-        match client.me() {
-            Ok(user) => Ok(AuthStatus {
-                token_stored: true,
-                user: Some(user),
-                error: None,
-                checked_at: client.auth_checked_at(),
-            }),
-            Err(error) => {
-                let invalidated = !client.has_access_token() && client.auth_error().is_some();
-                let (token_stored, message) = if invalidated {
-                    match auth::clear_token() {
-                        Ok(()) => (false, error.to_string()),
-                        Err(clear_error) => (true, format!("{error}；{clear_error}")),
-                    }
-                } else {
-                    (true, error.to_string())
-                };
-                Ok(AuthStatus {
-                    token_stored,
-                    user: None,
-                    error: Some(message),
-                    checked_at: client.auth_checked_at(),
-                })
-            }
-        }
-    })
-    .await
-    .map_err(|error| format!("读取登录状态失败: {error}"))?
+) -> CommandResult<Vec<ModuleAuthStatus>> {
+    let auth_center = lock_state(&state)?.auth_center.clone();
+    tauri::async_runtime::spawn_blocking(move || Ok(auth_center.overview()))
+        .await
+        .map_err(|error| format!("读取账号中心失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn auth_provider_status(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    provider: String,
+) -> CommandResult<ModuleAuthStatus> {
+    let auth_center = lock_state(&state)?.auth_center.clone();
+    tauri::async_runtime::spawn_blocking(move || auth_center.status(&provider).map_err(err))
+        .await
+        .map_err(|error| format!("读取模块登录状态失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn auth_logout(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    provider: String,
+) -> CommandResult<ModuleAuthStatus> {
+    let auth_center = lock_state(&state)?.auth_center.clone();
+    tauri::async_runtime::spawn_blocking(move || auth_center.logout(&provider).map_err(err))
+        .await
+        .map_err(|error| format!("退出模块登录失败: {error}"))?
 }
 
 #[tauri::command]
 pub async fn save_access_token(
     state: tauri::State<'_, Mutex<DesktopState>>,
     token: String,
-) -> CommandResult<AuthStatus> {
+) -> CommandResult<ModuleAuthStatus> {
     let token = auth::normalize_token(&token)
         .map_err(err)?
         .ok_or_else(|| "请输入 Bangumi 个人访问令牌".to_string())?;
@@ -516,30 +503,14 @@ pub async fn save_access_token(
         .map_err(|error| format!("验证登录令牌失败: {error}"))?
         .map_err(err)?;
     auth::save_token(&token).map_err(err)?;
-    let mut state = lock_state(&state)?;
+    let state = lock_state(&state)?;
     state.bangumi.set_access_token(Some(token));
     state.bangumi.mark_auth_verified();
-    state.auth_error = None;
-    Ok(AuthStatus {
-        token_stored: true,
-        user: Some(user),
-        error: None,
-        checked_at: state.bangumi.auth_checked_at(),
-    })
-}
-
-#[tauri::command]
-pub async fn logout(state: tauri::State<'_, Mutex<DesktopState>>) -> CommandResult<AuthStatus> {
-    auth::clear_token().map_err(err)?;
-    let mut state = lock_state(&state)?;
-    state.bangumi.set_access_token(None);
-    state.auth_error = None;
-    Ok(AuthStatus {
-        token_stored: false,
-        user: None,
-        error: None,
-        checked_at: None,
-    })
+    Ok(ModuleAuthStatus::connected(
+        "bangumi",
+        AuthUser::from(&user),
+        state.bangumi.auth_checked_at(),
+    ))
 }
 
 #[tauri::command]
@@ -599,6 +570,212 @@ pub async fn online_search(
     })
     .await
     .map_err(|error| format!("在线请求失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn asmr_login(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    name: String,
+    password: String,
+) -> CommandResult<ModuleAuthStatus> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 160 || password.is_empty() || password.len() > 1024 {
+        return Err("请输入有效的 ASMR 账号和密码".to_string());
+    }
+    let client = lock_state(&state)?.asmr.clone();
+    let name = name.to_string();
+    let login_client = client.clone();
+    let auth = tauri::async_runtime::spawn_blocking(move || login_client.login(&name, &password))
+        .await
+        .map_err(|error| format!("ASMR 登录任务失败: {error}"))?
+        .map_err(err)?;
+    let token = auth
+        .token
+        .clone()
+        .ok_or_else(|| "ASMR 登录响应缺少令牌".to_string())?;
+    if let Err(error) = auth::save_asmr_token(&token) {
+        client.clear_token();
+        return Err(format!("{error}"));
+    }
+    Ok(ModuleAuthStatus::connected(
+        "asmr",
+        AuthUser::from(&auth.user),
+        None,
+    ))
+}
+
+#[tauri::command]
+pub async fn asmr_browse(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    keyword: String,
+    page: u32,
+    page_size: u32,
+    order: String,
+    sort: String,
+    subtitle: u8,
+    refresh: bool,
+) -> CommandResult<AsmrBrowseResult> {
+    let keyword = keyword.trim();
+    if keyword.len() > 200 {
+        return Err("ASMR 搜索关键词过长".to_string());
+    }
+    if !(1..=10_000).contains(&page) || !(1..=100).contains(&page_size) {
+        return Err("ASMR 分页参数无效".to_string());
+    }
+    if !matches!(
+        order.as_str(),
+        "create_date" | "release" | "dl_count" | "rate"
+    ) {
+        return Err("不支持的 ASMR 排序字段".to_string());
+    }
+    if !matches!(sort.as_str(), "asc" | "desc") || subtitle > 1 {
+        return Err("不支持的 ASMR 筛选参数".to_string());
+    }
+    let client = lock_state(&state)?.asmr.clone();
+    let mut query = if keyword.is_empty() {
+        asmr::AsmrQuery::default()
+    } else {
+        asmr::AsmrQuery::search(keyword)
+    };
+    query.page = page;
+    query.order = order;
+    query.sort = sort;
+    query.page_size = page_size;
+    query.subtitle = subtitle;
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = client.browse_with_refresh(&query, refresh).map_err(err)?;
+        Ok(AsmrBrowseResult {
+            total: result.total(),
+            page: result.pagination.current_page,
+            page_size: result.pagination.page_size,
+            items: result.works,
+        })
+    })
+    .await
+    .map_err(|error| format!("ASMR 浏览任务失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn asmr_detail(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    work_id: String,
+    refresh: bool,
+) -> CommandResult<asmr::AsmrDetail> {
+    let work_id = work_id.trim();
+    if work_id.is_empty() || work_id.len() > 160 {
+        return Err("ASMR 作品 ID 无效".to_string());
+    }
+    let client = lock_state(&state)?.asmr.clone();
+    let work_id = work_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let detail = if refresh {
+            client.refresh_detail(&work_id).map_err(err)?
+        } else {
+            client.detail(&work_id).map_err(err)?
+        };
+        Ok(detail)
+    })
+    .await
+    .map_err(|error| format!("读取 ASMR 作品失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn asmr_play(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    work_id: String,
+    track_path: String,
+) -> CommandResult<AsmrPlayback> {
+    let work_id = work_id.trim();
+    let track_path = track_path.trim();
+    if work_id.is_empty() || work_id.len() > 160 || track_path.is_empty() || track_path.len() > 2048
+    {
+        return Err("ASMR 音轨参数无效".to_string());
+    }
+    let (client, server) = {
+        let state = lock_state(&state)?;
+        (state.asmr.clone(), state.media_server.clone())
+    };
+    let work_id = work_id.to_string();
+    let track_path = track_path.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let playback = client.play(&track_path, &work_id).map_err(err)?;
+        let token = server.register(&playback.path).map_err(err)?;
+        Ok(AsmrPlayback {
+            url: server.url(&token),
+            cached: true,
+        })
+    })
+    .await
+    .map_err(|error| format!("准备 ASMR 音轨失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn asmr_subtitle(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    work_id: String,
+    track_path: String,
+    refresh: bool,
+) -> CommandResult<AsmrSubtitle> {
+    let work_id = work_id.trim();
+    let track_path = track_path.trim();
+    if work_id.is_empty() || work_id.len() > 160 || track_path.is_empty() || track_path.len() > 2048
+    {
+        return Err("ASMR 字幕参数无效".to_string());
+    }
+    let client = lock_state(&state)?.asmr.clone();
+    let work_id = work_id.to_string();
+    let track_path = track_path.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let subtitle = client
+            .subtitle_with_refresh(&track_path, &work_id, refresh)
+            .map_err(err)?;
+        let bytes = std::fs::read(&subtitle.path).map_err(err)?;
+        let content = if bytes.starts_with(&[0xff, 0xfe]) {
+            if (bytes.len() - 2) % 2 != 0 {
+                return Err("ASMR UTF-16 字幕数据不完整".to_string());
+            }
+            let units: Vec<u16> = bytes[2..]
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            String::from_utf16(&units).map_err(err)?
+        } else if bytes.starts_with(&[0xfe, 0xff]) {
+            if (bytes.len() - 2) % 2 != 0 {
+                return Err("ASMR UTF-16 字幕数据不完整".to_string());
+            }
+            let units: Vec<u16> = bytes[2..]
+                .chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect();
+            String::from_utf16(&units).map_err(err)?
+        } else {
+            String::from_utf8(bytes).map_err(|_| "ASMR 字幕不是有效的 UTF-8 文本".to_string())?
+        };
+        let parsed = Subtitle::parse(&content, &subtitle.path.to_string_lossy()).map_err(err)?;
+        Ok(AsmrSubtitle {
+            cues: parsed.cues,
+            language: parsed.language,
+        })
+    })
+    .await
+    .map_err(|error| format!("加载 ASMR 字幕失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn asmr_translate(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    texts: Vec<String>,
+    target_language: String,
+    refresh: bool,
+) -> CommandResult<crate::translation::TranslationResult> {
+    let translator = lock_state(&state)?.translator.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        translator
+            .translate_with_refresh(&texts, &target_language, refresh)
+            .map_err(err)
+    })
+    .await
+    .map_err(|error| format!("字幕翻译任务失败: {error}"))?
 }
 
 #[tauri::command]
@@ -706,15 +883,37 @@ pub fn run(
         cover_builder = cover_builder.proxy(reqwest::Proxy::all(proxy)?);
     }
     let covers = Arc::new(cover_builder.build().context("初始化封面下载客户端失败")?);
+    let data_dir = db_path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let asmr = Arc::new(asmr::Client::new(proxy.as_deref(), &data_dir)?);
+    let media_server = Arc::new(MediaServer::start(&asmr.cache_dir().join("media"))?);
+    let (asmr_token, asmr_auth_error) = match auth::load_asmr_token() {
+        Ok(token) => (token, None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    asmr.load_token(asmr_token.as_deref())?;
+    let translator = Arc::new(Translator::new(proxy.as_deref(), asmr.cache_dir())?);
+    let auth_center = Arc::new(AuthCenter::new(
+        bangumi.clone(),
+        asmr.clone(),
+        auth_error,
+        asmr_auth_error,
+    ));
 
     tauri::Builder::default()
         .manage(Mutex::new(DesktopState {
             db_path,
             roots,
             status,
-            auth_error,
             bangumi,
             covers,
+            asmr,
+            auth_center,
+            media_server,
+            translator,
         }))
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -727,13 +926,20 @@ pub fn run(
             set_watched,
             match_local,
             unbind_local,
-            auth_status,
+            auth_overview,
+            auth_provider_status,
+            auth_logout,
             save_access_token,
-            logout,
             login_qr_code,
             open_login_page,
             open_access_token_page,
             online_search,
+            asmr_login,
+            asmr_browse,
+            asmr_detail,
+            asmr_play,
+            asmr_subtitle,
+            asmr_translate,
             subject_detail,
             calendar,
             cover,

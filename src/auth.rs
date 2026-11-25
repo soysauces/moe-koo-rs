@@ -4,21 +4,42 @@ use keyring::{Entry, Error};
 const SERVICE: &str = "dev.moe-koo.rs";
 const LEGACY_SERVICE: &str = "dev.bangumi.rs";
 const ACCOUNT: &str = "bangumi-access-token";
+const ASMR_ACCOUNT: &str = "asmr-access-token";
 
-fn read_token(service: &str) -> Result<Option<String>> {
-    let entry = Entry::new(service, ACCOUNT).context("无法打开系统凭据管理器")?;
+fn read_token(service: &str, account: &str) -> Result<Option<String>> {
+    let entry = Entry::new(service, account).context("无法打开系统凭据管理器")?;
     match entry.get_password() {
         Ok(token) => Ok(normalize_token(&token)?),
         Err(Error::NoEntry) => Ok(None),
-        Err(error) => Err(anyhow::Error::new(error).context("无法读取 Bangumi 登录令牌")),
+        Err(error) => Err(anyhow::Error::new(error).context("无法读取登录令牌")),
     }
 }
 
 pub fn load_token() -> Result<Option<String>> {
-    if let Some(token) = read_token(SERVICE)? {
+    if let Some(token) = read_token(SERVICE, ACCOUNT)? {
         return Ok(Some(token));
     }
-    read_token(LEGACY_SERVICE)
+    read_token(LEGACY_SERVICE, ACCOUNT)
+}
+
+pub fn load_asmr_token() -> Result<Option<String>> {
+    read_token(SERVICE, ASMR_ACCOUNT)
+}
+
+pub fn save_asmr_token(token: &str) -> Result<()> {
+    let token = normalize_token(token)?.context("ASMR 登录令牌无效")?;
+    Entry::new(SERVICE, ASMR_ACCOUNT)
+        .context("无法打开系统凭据管理器")?
+        .set_password(&token)
+        .context("无法保存 ASMR 登录令牌")
+}
+
+pub fn clear_asmr_token() -> Result<()> {
+    let entry = Entry::new(SERVICE, ASMR_ACCOUNT).context("无法打开系统凭据管理器")?;
+    match entry.delete_credential() {
+        Ok(()) | Err(Error::NoEntry) => Ok(()),
+        Err(error) => Err(anyhow::Error::new(error).context("无法删除 ASMR 登录令牌")),
+    }
 }
 
 pub fn save_token(token: &str) -> Result<()> {
@@ -46,7 +67,7 @@ pub fn normalize_token(raw: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     if token.len() < 16 || token.len() > 1024 || token.chars().any(char::is_whitespace) {
-        anyhow::bail!("令牌格式不正确，请粘贴完整的 Bangumi 个人访问令牌");
+        anyhow::bail!("登录令牌格式不正确，请粘贴完整的访问令牌");
     }
     Ok(Some(token.to_string()))
 }

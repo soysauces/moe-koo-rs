@@ -1,12 +1,17 @@
 mod api_cache;
 mod app;
+mod asmr;
 mod auth;
+mod auth_center;
 mod bangumi;
 mod cover;
 mod db;
 mod desktop;
+mod media_server;
 mod model;
 mod scan;
+mod subtitle;
+mod translation;
 mod ui;
 
 use std::collections::HashMap;
