@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Bangumi RS",
+  "productName": "MoeKoo RS",
   "version": "0.1.0",
-  "identifier": "dev.bangumi.rs",
+  "identifier": "dev.moe-koo.rs",
   "build": {
     "frontendDist": "ui"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Bangumi RS",
+        "title": "MoeKoo RS",
         "width": 1240,
         "height": 820,
         "minWidth": 880,

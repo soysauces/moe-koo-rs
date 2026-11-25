@@ -137,7 +137,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
-                " Bangumi RS ",
+                " MoeKoo RS ",
                 Style::new()
                     .fg(Color::Black)
                     .bg(ACCENT)
@@ -223,7 +223,7 @@ fn draw_cover(frame: &mut Frame, area: Rect, app: &mut App) {
         }),
     };
     let Some((path, image)) = selected else {
-        render_centered(frame, inner, &["Bangumi RS", "选择一条收藏或 Bangumi 条目"]);
+        render_centered(frame, inner, &["MoeKoo RS", "选择一条收藏或 Bangumi 条目"]);
         return;
     };
     let has_image = image.as_deref().is_some_and(|url| !url.is_empty());
@@ -1366,7 +1366,7 @@ fn draw_help(frame: &mut Frame) {
     frame.render_widget(Clear, area);
     let help = vec![
         Line::from(Span::styled(
-            "Bangumi RS · 操作帮助",
+            "MoeKoo RS · 操作帮助",
             Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
@@ -1436,7 +1436,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         ]),
         Mode::OnlineSearch => Line::from(vec![
             Span::styled(
-                " Bangumi RS ",
+                " MoeKoo RS ",
                 Style::new()
                     .fg(Color::Black)
                     .bg(ACCENT)
@@ -1745,7 +1745,7 @@ mod tests {
     fn renders_title_list_and_detail() {
         let mut app = App::demo();
         let output = screen(&mut app);
-        assert!(has(&output, "Bangumi RS"), "缺少标题栏:\n{output}");
+        assert!(has(&output, "MoeKoo RS"), "缺少标题栏:\n{output}");
         assert!(has(&output, "葬送的芙莉莲"), "缺少列表项:\n{output}");
         assert!(has(&output, "概览"), "缺少统计面板:\n{output}");
         for label in ["动画", "书籍", "音乐", "游戏", "表情包"] {

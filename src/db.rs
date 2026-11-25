@@ -8,15 +8,23 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::bangumi::Meta;
 use crate::model::{Item, Kind, WatchStatus};
 
-pub const DB_FILE: &str = "bangumi-rs.db";
+pub const DB_FILE: &str = "moe-koo-rs.db";
+const LEGACY_DB_FILE: &str = "bangumi-rs.db";
 
 pub fn default_db_path() -> PathBuf {
-    if let Some(custom) = std::env::var_os("BANGUMI_RS_DB") {
+    if let Some(custom) = std::env::var_os("MOE_KOO_RS_DB") {
         return PathBuf::from(custom);
     }
-    directories::ProjectDirs::from("dev", "bangumi-rs", "bangumi-rs")
+    let current = directories::ProjectDirs::from("dev", "moe-koo-rs", "moe-koo-rs")
         .map(|dirs| dirs.data_local_dir().join(DB_FILE))
-        .unwrap_or_else(|| PathBuf::from(DB_FILE))
+        .unwrap_or_else(|| PathBuf::from(DB_FILE));
+    if current.exists() {
+        return current;
+    }
+    directories::ProjectDirs::from("dev", "bangumi-rs", "bangumi-rs")
+        .map(|dirs| dirs.data_local_dir().join(LEGACY_DB_FILE))
+        .filter(|path| path.exists())
+        .unwrap_or(current)
 }
 
 pub struct Db {
@@ -634,7 +642,7 @@ mod tests {
     #[test]
     fn upgrades_previous_schema() {
         let path =
-            std::env::temp_dir().join(format!("bangumi-rs-migrate-{}.db", std::process::id()));
+            std::env::temp_dir().join(format!("moe-koo-rs-migrate-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         {
             let conn = Connection::open(&path).unwrap();

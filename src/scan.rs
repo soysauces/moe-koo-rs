@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn scans_a_real_tree_into_collections() {
-        let root = std::env::temp_dir().join(format!("bangumi-rs-scan-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("moe-koo-rs-scan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
 
         write_file(&root.join("Anime/Show/S01/ep1.mkv"), 2 * 1024 * 1024);

@@ -283,31 +283,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bangumi-rs"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "crossterm",
- "directories",
- "image",
- "keyring",
- "nucleo-matcher",
- "open",
- "qrcode",
- "ratatui",
- "ratatui-image",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "unicode-width",
- "walkdir",
-]
-
-[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2965,6 +2940,31 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "moe-koo-rs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "crossterm",
+ "directories",
+ "image",
+ "keyring",
+ "nucleo-matcher",
+ "open",
+ "qrcode",
+ "ratatui",
+ "ratatui-image",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "unicode-width",
+ "walkdir",
 ]
 
 [[package]]

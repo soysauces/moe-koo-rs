@@ -1,6 +1,6 @@
-# Bangumi RS
+# MoeKoo RS
 
-Bangumi RS 是一个使用 Rust 与 Tauri 编写的 Bangumi 本地收藏与在线浏览桌面客户端。它既能扫描本地 ACG 目录、建立 SQLite 收藏库，也能直接搜索和浏览 Bangumi 条目，并把在线资料绑定到本地收藏。默认启动桌面窗口，原有终端界面保留在 `--tui` 后面。
+MoeKoo RS 是一个使用 Rust 与 Tauri 编写的 Bangumi 本地收藏与在线浏览桌面客户端。它既能扫描本地 ACG 目录、建立 SQLite 收藏库，也能直接搜索和浏览 Bangumi 条目，并把在线资料绑定到本地收藏。默认启动桌面窗口，原有终端界面保留在 `--tui` 后面。
 
 在线浏览默认使用公开 API，无需登录；设置页可打开 Bangumi 官方网页或显示 iPhone 扫码二维码，由用户自行使用账号、密码和验证码登录并生成个人访问令牌，也可以直接粘贴已有令牌。客户端不采集 Bangumi 账号、密码或验证码。
 
@@ -24,7 +24,7 @@ Bangumi RS 是一个使用 Rust 与 Tauri 编写的 Bangumi 本地收藏与在�
 # 第一次：指定收藏根目录，会自动扫描并入库
 cargo run -- D:\ACG
 
-# 直接启动 Bangumi RS 桌面窗口
+# 直接启动 MoeKoo RS 桌面窗口
 cargo run
 
 # 通过本地代理访问 Bangumi 和封面
@@ -60,14 +60,14 @@ cargo run -- --probe
 | `--lookup <关键词>` | 按本地标题清洗规则匹配一条 Bangumi 动画 |
 | `--search <关键词>` | 搜索 Bangumi 并打印前 10 条，不开 TUI |
 | `--subject <ID>` | 打印 Bangumi 条目详情与章节，不开 TUI |
-| `--proxy <地址>` | 访问 Bangumi 和封面用的代理，也可用 `BANGUMI_RS_PROXY` |
+| `--proxy <地址>` | 访问 Bangumi 和封面用的代理，也可用 `MOE_KOO_RS_PROXY` |
 | `--no-cover` | 关闭旧版终端封面预览 |
 | `--tui` | 使用旧版终端界面；默认启动 Tauri 桌面窗口 |
 | `--probe` | 打印终端图片协议后退出 |
 | `--db <路径>` | 指定数据库文件 |
 | `-h` / `--help` | 帮助 |
 
-默认数据库位于 `%LOCALAPPDATA%\bangumi-rs\bangumi-rs\data\bangumi-rs.db`，可用 `BANGUMI_RS_DB` 或 `--db` 覆盖。主要数据表为 `items`、`roots`、`metadata`、`meta`、`api_cache`；`items.watched_json` 保存单集已看序号，封面缓存在数据库同目录的 `covers\` 下。
+默认数据库位于 `%LOCALAPPDATA%\moe-koo-rs\moe-koo-rs\data\moe-koo-rs.db`，可用 `MOE_KOO_RS_DB` 或 `--db` 覆盖。如果新数据库尚不存在、旧版 `%LOCALAPPDATA%\bangumi-rs\bangumi-rs\data\bangumi-rs.db` 仍存在，则自动继续使用旧库，已有收藏不会因改名而丢失；新建数据库后可使用 `--db <旧库路径>` 显式切换。主要数据表为 `items`、`roots`、`metadata`、`meta`、`api_cache`；`items.watched_json` 保存单集已看序号，封面缓存在数据库同目录的 `covers\` 下。
 
 启动本地视图不依赖网络。切换到 Bangumi 在线视图后才会请求公开 API；网络不可用时会显示错误提示，本地收藏仍可正常使用。
 
@@ -259,12 +259,12 @@ cargo clippy --all-targets -- -D warnings
 cargo test dump_screen -- --ignored --nocapture
 
 # 联网测试日历
-$env:BANGUMI_RS_PROXY = "http://127.0.0.1:7897"
+$env:MOE_KOO_RS_PROXY = "http://127.0.0.1:7897"
 cargo test -- --ignored loads_real_calendar
 
 # 联网测试封面
-$env:BANGUMI_RS_COVER_URL = "https://lain.bgm.tv/pic/cover/l/13/c5/400602_ZI8Y9.jpg"
-$env:BANGUMI_RS_PROXY = "http://127.0.0.1:7897"
+$env:MOE_KOO_RS_COVER_URL = "https://lain.bgm.tv/pic/cover/l/13/c5/400602_ZI8Y9.jpg"
+$env:MOE_KOO_RS_PROXY = "http://127.0.0.1:7897"
 cargo test -- --ignored downloads_and_renders_a_real_cover
 ```
 
@@ -272,7 +272,7 @@ cargo test -- --ignored downloads_and_renders_a_real_cover
 
 ## 开发说明
 
-- 访问 Bangumi 通常需要代理：使用 `--proxy` 或 `BANGUMI_RS_PROXY`
+- 访问 Bangumi 通常需要代理：使用 `--proxy` 或 `MOE_KOO_RS_PROXY`
 - 核心网络层采用 `reqwest::blocking`；桌面端通过 Tauri 的 `spawn_blocking` 执行，旧版 TUI 使用独立线程与 channel
 - Tauri 使用系统 WebView，前端为原生 HTML / CSS / JavaScript，不引入 Node 构建链
 - `ratatui-image` 关闭默认特性，避免依赖系统 `libchafa`

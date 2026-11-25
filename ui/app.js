@@ -46,7 +46,7 @@ const state = {
   showLoginQr: false,
   loginQrRequest: 0,
   modal: null,
-  theme: localStorage.getItem("bangumi-rs-theme") || "light",
+  theme: localStorage.getItem("moe-koo-rs-theme") || "light",
 };
 
 const coverCache = new Map();
@@ -270,7 +270,7 @@ function libraryHtml() {
     content = `<section class="empty-state">
       <div class="empty-illustration">${icon("folder")}</div>
       <h2>把喜欢的作品放进一个文件夹</h2>
-      <p>添加收藏目录后，Bangumi RS 会自动识别动画、书籍、音乐、游戏和表情包。你可以随时匹配 Bangumi 条目并记录进度。</p>
+      <p>添加收藏目录后，MoeKoo RS 会自动识别动画、书籍、音乐、游戏和表情包。你可以随时匹配 Bangumi 条目并记录进度。</p>
       <div class="category-guide"><span class="category-chip">动画</span><span class="category-chip">书籍</span><span class="category-chip">音乐</span><span class="category-chip">游戏</span><span class="category-chip">表情包</span></div>
       <button class="button primary" data-action="add-root">${icon("plus")}添加收藏目录</button>
     </section>`;
@@ -810,11 +810,11 @@ async function logout() {
 function settingsModal() {
   const roots = state.roots.map((root) => `<div class="settings-root">${icon("folder")}<div class="settings-root-copy"><strong title="${escapeHtml(root)}">${escapeHtml(root)}</strong><span>${escapeHtml(pathBasename(root))}</span></div><button class="icon-button" data-action="remove-root" data-path="${escapeHtml(root)}" aria-label="移除 ${escapeHtml(pathBasename(root))}">${icon("trash")}</button></div>`).join("");
   return modalFrame("设置与收藏目录", `
-    <p class="settings-description">Bangumi RS 是本地优先的收藏管理器。扫描只读取你添加的目录；在线功能使用 Bangumi 公开 API，账号登录仅用于访问需要授权的接口。</p>
+    <p class="settings-description">MoeKoo RS 是本地优先的收藏管理器。扫描只读取你添加的目录；在线功能使用 Bangumi 公开 API，账号登录仅用于访问需要授权的接口。</p>
     ${accountSettingsHtml()}
     <div class="detail-section-title"><span>收藏目录</span><button class="button small" data-action="add-root">${icon("plus")}添加目录</button></div>
     <div class="settings-list">${roots || `<p class="form-hint">还没有添加收藏目录。</p>`}</div>
-    <dl class="settings-info"><dt>数据库</dt><dd>${escapeHtml(state.info?.dbPath || "")}</dd><dt>上次扫描</dt><dd>${escapeHtml(scanDate(state.lastScan))}</dd><dt>版本</dt><dd>Bangumi RS ${escapeHtml(state.info?.version || "")}</dd><dt>网络代理</dt><dd>通过启动参数 --proxy 配置</dd></dl>`,
+    <dl class="settings-info"><dt>数据库</dt><dd>${escapeHtml(state.info?.dbPath || "")}</dd><dt>上次扫描</dt><dd>${escapeHtml(scanDate(state.lastScan))}</dd><dt>版本</dt><dd>MoeKoo RS ${escapeHtml(state.info?.version || "")}</dd><dt>网络代理</dt><dd>通过启动参数 --proxy 配置</dd></dl>`,
     `<button class="button" data-action="close-modal">完成</button>`);
 }
 
@@ -920,7 +920,7 @@ async function handleAction(action, element) {
     case "close-modal": closeModal(); break;
     case "theme":
       state.theme = state.theme === "dark" ? "light" : "dark";
-      localStorage.setItem("bangumi-rs-theme", state.theme);
+      localStorage.setItem("moe-koo-rs-theme", state.theme);
       applyTheme();
       break;
     case "filter": state.filter = element.dataset.kind; state.selectedPath = null; render(); break;
@@ -1116,5 +1116,5 @@ async function boot() {
   }
 }
 
-window.BangumiDesktop = { boot, state };
+window.MoeKooDesktop = { boot, state };
 boot();

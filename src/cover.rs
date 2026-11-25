@@ -98,7 +98,7 @@ impl Downloader {
             let _ = std::fs::create_dir_all(&cache_dir);
 
             let mut builder = reqwest::blocking::Client::builder()
-                .user_agent(concat!("bangumi-rs/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("moe-koo-rs/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(30));
             if let Some(proxy) = proxy.as_deref() {
@@ -236,7 +236,7 @@ mod tests {
     }
 
     /// 联网冒烟测试，默认不跑：
-    /// $env:BANGUMI_RS_COVER_URL = "https://lain.bgm.tv/..."; $env:BANGUMI_RS_PROXY = "http://127.0.0.1:7897"
+    /// $env:MOE_KOO_RS_COVER_URL = "https://lain.bgm.tv/..."; $env:MOE_KOO_RS_PROXY = "http://127.0.0.1:7897"
     /// cargo test -- --ignored downloads_and_renders_a_real_cover
     #[test]
     #[ignore = "需要网络，手动运行"]
@@ -244,12 +244,12 @@ mod tests {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
-        let url = std::env::var("BANGUMI_RS_COVER_URL").expect("需要设置 BANGUMI_RS_COVER_URL");
-        let cache_dir = std::env::temp_dir().join("bangumi-rs-cover-test");
+        let url = std::env::var("MOE_KOO_RS_COVER_URL").expect("需要设置 MOE_KOO_RS_COVER_URL");
+        let cache_dir = std::env::temp_dir().join("moe-koo-rs-cover-test");
         std::fs::create_dir_all(&cache_dir).expect("创建缓存目录");
 
         let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(30));
-        if let Ok(proxy) = std::env::var("BANGUMI_RS_PROXY") {
+        if let Ok(proxy) = std::env::var("MOE_KOO_RS_PROXY") {
             builder = builder.proxy(reqwest::Proxy::all(proxy).expect("代理地址"));
         }
         let client = builder.build().expect("客户端");

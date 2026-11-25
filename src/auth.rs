@@ -1,16 +1,24 @@
 use anyhow::{Context, Result};
 use keyring::{Entry, Error};
 
-const SERVICE: &str = "dev.bangumi.rs";
+const SERVICE: &str = "dev.moe-koo.rs";
+const LEGACY_SERVICE: &str = "dev.bangumi.rs";
 const ACCOUNT: &str = "bangumi-access-token";
 
-pub fn load_token() -> Result<Option<String>> {
-    let entry = Entry::new(SERVICE, ACCOUNT).context("无法打开系统凭据管理器")?;
+fn read_token(service: &str) -> Result<Option<String>> {
+    let entry = Entry::new(service, ACCOUNT).context("无法打开系统凭据管理器")?;
     match entry.get_password() {
         Ok(token) => Ok(normalize_token(&token)?),
         Err(Error::NoEntry) => Ok(None),
         Err(error) => Err(anyhow::Error::new(error).context("无法读取 Bangumi 登录令牌")),
     }
+}
+
+pub fn load_token() -> Result<Option<String>> {
+    if let Some(token) = read_token(SERVICE)? {
+        return Ok(Some(token));
+    }
+    read_token(LEGACY_SERVICE)
 }
 
 pub fn save_token(token: &str) -> Result<()> {
@@ -22,12 +30,14 @@ pub fn save_token(token: &str) -> Result<()> {
 }
 
 pub fn clear_token() -> Result<()> {
-    let entry = Entry::new(SERVICE, ACCOUNT).context("无法打开系统凭据管理器")?;
-    match entry.delete_credential() {
-        Ok(()) => Ok(()),
-        Err(Error::NoEntry) => Ok(()),
-        Err(error) => Err(anyhow::Error::new(error).context("无法删除 Bangumi 登录令牌")),
+    for service in [SERVICE, LEGACY_SERVICE] {
+        let entry = Entry::new(service, ACCOUNT).context("无法打开系统凭据管理器")?;
+        match entry.delete_credential() {
+            Ok(()) | Err(Error::NoEntry) => {}
+            Err(error) => Err(anyhow::Error::new(error).context("无法删除 Bangumi 登录令牌"))?,
+        }
     }
+    Ok(())
 }
 
 pub fn normalize_token(raw: &str) -> Result<Option<String>> {

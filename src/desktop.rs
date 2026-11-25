@@ -699,7 +699,7 @@ pub fn run(
     let bangumi = Arc::new(Client::with_cache(proxy.as_deref(), &db_path)?);
     bangumi.set_access_token(access_token);
     let mut cover_builder = HttpClient::builder()
-        .user_agent(concat!("bangumi-rs/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("moe-koo-rs/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30));
     if let Some(proxy) = proxy.as_deref() {
@@ -741,7 +741,7 @@ pub fn run(
             open_subject
         ])
         .run(tauri::generate_context!())
-        .context("启动 Bangumi RS 桌面窗口失败")?;
+        .context("启动 MoeKoo RS 桌面窗口失败")?;
     Ok(())
 }
 

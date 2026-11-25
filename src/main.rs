@@ -84,7 +84,7 @@ fn main() -> Result<()> {
     if opts.scan_only {
         match &status {
             Some(text) => println!("{text}"),
-            None => println!("没有收藏根目录。用法: bangumi-rs <目录> [更多目录...]"),
+            None => println!("没有收藏根目录。用法: moe-koo-rs <目录> [更多目录...]"),
         }
         return Ok(());
     }
@@ -437,7 +437,7 @@ fn run(
         if app.rescan_requested {
             app.rescan_requested = false;
             if roots.is_empty() {
-                app.set_status("先配置收藏目录: bangumi-rs <目录>", true);
+                app.set_status("先配置收藏目录: moe-koo-rs <目录>", true);
                 continue;
             }
             app.set_status("扫描中…", false);
@@ -632,7 +632,7 @@ fn parse_args() -> Result<Options> {
         lookup: None,
         search: None,
         subject: None,
-        proxy: std::env::var("BANGUMI_RS_PROXY").ok(),
+        proxy: std::env::var("MOE_KOO_RS_PROXY").ok(),
         no_cover: false,
         probe: false,
         tui: false,
@@ -681,12 +681,12 @@ fn parse_args() -> Result<Options> {
 
 fn print_help() {
     println!(
-        "bangumi-rs — Bangumi RS（Rust 本地收藏与在线浏览客户端）
+        "moe-koo-rs — MoeKoo RS（Rust 本地收藏与在线浏览客户端）
 
 用法:
-    bangumi-rs [目录...] [选项]
-    bangumi-rs --search <关键词>
-    bangumi-rs --subject <Bangumi ID>
+    moe-koo-rs [目录...] [选项]
+    moe-koo-rs --search <关键词>
+    moe-koo-rs --subject <Bangumi ID>
 
 参数:
     <目录>                收藏根目录，会记进数据库，下次启动自动沿用
@@ -698,11 +698,11 @@ fn print_help() {
     --search <关键词>      搜索 Bangumi 并打印前 10 条，不开界面
     --subject <ID>         打印 Bangumi 条目详情与章节，不开界面
     --proxy <地址>         访问 Bangumi 用的代理，如 http://127.0.0.1:7897
-                          也可以用环境变量 BANGUMI_RS_PROXY
+                          也可以用环境变量 MOE_KOO_RS_PROXY
     --no-cover            关闭终端封面预览
     --tui                 使用旧版终端界面（默认启动桌面窗口）
     --probe               只探测并打印终端支持的图片协议
-    --db <路径>           指定数据库文件（也可用 BANGUMI_RS_DB）
+    --db <路径>           指定数据库文件（也可用 MOE_KOO_RS_DB）
     -h, --help            显示帮助
 
 默认数据库: {}",
@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn failed_scan_does_not_prune_existing_collection() {
         let path =
-            std::env::temp_dir().join(format!("bangumi-rs-scan-abort-{}.db", std::process::id()));
+            std::env::temp_dir().join(format!("moe-koo-rs-scan-abort-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let root =
             std::env::temp_dir().join(format!("bangumi-missing-root-{}", std::process::id()));

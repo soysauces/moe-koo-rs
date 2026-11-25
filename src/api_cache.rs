@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn cache_survives_reopening_database() {
         let path = std::env::temp_dir().join(format!(
-            "bangumi-rs-cache-persist-{}.db",
+            "moe-koo-rs-cache-persist-{}.db",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);
@@ -258,7 +258,7 @@ mod tests {
     #[test]
     fn opening_cache_prunes_expired_entries() {
         let path =
-            std::env::temp_dir().join(format!("bangumi-rs-cache-prune-{}.db", std::process::id()));
+            std::env::temp_dir().join(format!("moe-koo-rs-cache-prune-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         {
             let cache = ApiCache::open(&path).unwrap();

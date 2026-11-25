@@ -148,7 +148,7 @@ impl Client {
     fn build(proxy: Option<&str>, cache: Option<ApiCache>) -> Result<Self> {
         let mut builder = HttpClient::builder()
             .user_agent(concat!(
-                "bangumi-rs/",
+                "moe-koo-rs/",
                 env!("CARGO_PKG_VERSION"),
                 " (local Bangumi client)"
             ))
@@ -1064,7 +1064,7 @@ mod tests {
     #[test]
     fn subject_cache_hit_does_not_need_network() {
         let path = std::env::temp_dir().join(format!(
-            "bangumi-rs-subject-cache-{}.db",
+            "moe-koo-rs-subject-cache-{}.db",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);
@@ -1150,7 +1150,7 @@ mod tests {
     #[test]
     #[ignore = "需要网络，手动运行"]
     fn loads_real_calendar() {
-        let client = Client::new(std::env::var("BANGUMI_RS_PROXY").ok().as_deref()).unwrap();
+        let client = Client::new(std::env::var("MOE_KOO_RS_PROXY").ok().as_deref()).unwrap();
         let days = client.calendar().unwrap();
         assert_eq!(days.len(), 7);
         for day in &days {
