@@ -1,20 +1,25 @@
 (() => {
   window.MoeKooModules.register({
     id: "bangumi",
-    views: ["online"],
+    views: ["online", "collection"],
     navItems: [
+      { view: "collection", label: "我的 Bangumi", icon: "user", shortcut: "3" },
       { view: "online", label: "Bangumi 浏览", icon: "compass", shortcut: "2" },
     ],
     actions: [
       "reload-online", "online-category", "online-prev", "online-next",
+      "reload-collection", "collection-category", "collection-filter", "collection-prev", "collection-next",
       "view-calendar", "select-calendar-day", "reload-calendar",
       "bind-item", "cancel-binding", "bind-subject",
       "open-subject", "open-subject-page",
+      "open-watch", "play-episode", "watch-prev-episode", "watch-next-episode", "focus-watch-form", "load-watch-demo",
+      "open-watch-search", "play-watch-link", "open-watch-url", "delete-watch-link",
       "open-login-page", "toggle-login-qr", "load-login-qr",
       "open-token-page", "bangumi-logout",
     ],
-    forms: ["online-search-form", "bind-form", "access-token-form"],
-    modals: ["subject"],
+    changes: ["watch-quality"],
+    forms: ["online-search-form", "bind-form", "access-token-form", "watch-link-form"],
+    modals: ["subject", "watch"],
     create(ctx) {
       const s = {
         auth: null,
@@ -29,10 +34,40 @@
           recentItems: [], recentLoading: false, recentLoaded: false,
           recentRequest: 0, recentType: null, recentError: null,
         },
+        collection: {
+          subjectType: 2, collectionType: null, items: [], user: null,
+          total: 0, offset: 0, limit: 30, loading: false, loaded: false,
+          request: 0, error: null,
+        },
         calendar: {
           days: [], selectedDay: null, loading: false, loaded: false, open: false, request: 0,
         },
+        watch: {
+          links: [], selectedLinkId: null, loading: false, loaded: false, error: null, request: 0,
+          hls: null, levels: [], currentLevel: -1, networkRetries: 0,
+          episodeId: 0, episodeSort: 0, episode: null, episodes: [], returnModal: null,
+        },
       };
+
+      const watchDemo = {
+        label: "公开 HLS 测试片源（非本集内容）",
+        url: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
+      };
+
+      const watchPlatforms = [
+        { id: "bilibili", label: "哔哩哔哩", mark: "b", note: "正版番剧与投稿" },
+        { id: "youku", label: "优酷", mark: "Y", note: "官方版权内容" },
+        { id: "iqiyi", label: "爱奇艺", mark: "i", note: "官方版权内容" },
+        { id: "tencent", label: "腾讯视频", mark: "V", note: "官方版权内容" },
+      ];
+
+      document.addEventListener("error", (event) => {
+        if (!(event.target instanceof HTMLVideoElement) || event.target.id !== "watch-player") return;
+        const status = $("#watch-player-status");
+        if (!status) return;
+        status.textContent = "视频无法播放，可能是格式、防盗链或链接已过期；可以尝试用浏览器打开。";
+        status.classList.add("error");
+      }, true);
 
       function authTime(timestamp) {
         if (!timestamp) return "";
@@ -98,6 +133,7 @@
           s.auth = await ctx.invoke("save_access_token", { token: input.value });
           ctx.updateAuthStatus(s.auth);
           ctx.toast(`已登录 Bangumi：${s.auth.user?.nickname || s.auth.user?.username || "账号"}`);
+          if (ctx.state.view === "collection") await ctx.navigate("collection");
         } catch (error) {
           s.auth = { ...(s.auth || {}), state: "error", error: String(error) };
           ctx.updateAuthStatus(s.auth);
@@ -113,8 +149,10 @@
         ctx.setBusy(button, true);
         try {
           s.auth = await ctx.invoke("auth_logout", { provider: "bangumi" });
+          s.collection = { subjectType: 2, collectionType: null, items: [], user: null, total: 0, offset: 0, limit: 30, loading: false, loaded: false, request: s.collection.request + 1, error: null };
           ctx.updateAuthStatus(s.auth);
           ctx.toast("已退出 Bangumi，ASMR 账号不受影响");
+          if (ctx.state.view === "collection") await ctx.navigate("collection");
         } catch (error) {
           ctx.toast(error, "error");
         } finally {
@@ -129,6 +167,54 @@
         { type: 4, key: "game", label: "游戏", english: "GAMES", icon: "game", description: "从视觉小说到主机游戏，浏览热门作品与最近更新的条目。" },
         { type: 6, key: "real", label: "三次元", english: "LIVE ACTION", icon: "film", description: "电影、电视剧与综艺，用 Bangumi 公开数据发现真实世界的作品。" },
       ];
+
+      const collectionStatuses = [
+        { value: null, label: "全部" },
+        { value: 1, label: "想看" },
+        { value: 2, label: "看过" },
+        { value: 3, label: "在看" },
+        { value: 4, label: "搁置" },
+        { value: 5, label: "抛弃" },
+      ];
+
+      function collectionStatusLabel(type) {
+        return collectionStatuses.find((status) => status.value === Number(type))?.label || "未知状态";
+      }
+
+      function collectionAccountHtml(auth) {
+        const user = s.collection.user || auth?.user;
+        const name = user?.nickname || user?.username || "Bangumi 账号";
+        return `<section class="collection-account"><div class="collection-account-icon">${user?.avatar ? `<img alt="" data-cover-url="${escapeHtml(user.avatar)}" />` : icon("user")}</div><div class="collection-account-copy"><span class="online-kicker">MY BANGUMI</span><h2>${escapeHtml(name)} 的收藏</h2><p>${user?.username ? `@${escapeHtml(user.username)} · ` : ""}读取 Bangumi 账号中的条目、评分、状态与观看进度。</p></div><div class="collection-account-stat"><strong>${number(s.collection.total)}</strong><span>${onlineCategory(s.collection.subjectType).label}收藏</span></div><button class="button" data-action="reload-collection">${icon("refresh")}同步收藏</button></section>`;
+      }
+
+      function collectionHtml() {
+        const auth = s.auth || ctx.authStatus("bangumi");
+        const connected = auth?.state === "connected" && auth.user;
+        const categories = onlineCategories.map((category) => `<button class="category-button category-${category.key} ${s.collection.subjectType === category.type ? "active" : ""}" data-action="collection-category" data-type="${category.type}"><span data-icon="${category.icon}"></span><span>${category.label}<small>${category.english}</small></span></button>`).join("");
+        const account = collectionAccountHtml(auth);
+        if (!connected) {
+          return `${account}<section class="empty-state"><div class="empty-illustration">${icon("user")}</div><h2>登录后查看你的 Bangumi 收藏</h2><p>${escapeHtml(auth?.error || "客户端不会自动导入账号收藏；连接 Bangumi 后会在这里显示你自己的动画、书籍、音乐与游戏记录。")}</p><button class="button primary" data-action="open-account-center" data-provider="bangumi">${icon("key")}登录 Bangumi</button></section>`;
+        }
+        const filters = collectionStatuses.map((status) => `<button class="filter-pill ${s.collection.collectionType === status.value ? "active" : ""}" data-action="collection-filter" data-type="${status.value ?? ""}">${status.label}${status.value === null ? `<span>${number(s.collection.total)}</span>` : ""}</button>`).join("");
+        const canPrev = s.collection.offset > 0;
+        const canNext = s.collection.offset + s.collection.limit < s.collection.total;
+        const content = s.collection.loading && !s.collection.loaded
+          ? skeletonGrid(10)
+          : s.collection.items.length
+            ? `<section class="collection-grid">${s.collection.items.map(collectionCard).join("")}</section>`
+            : `<section class="empty-state"><div class="empty-illustration">${icon("library")}</div><h2>这个筛选下还没有收藏</h2><p>可以切换收藏状态，或到 Bangumi 官网添加作品后重新同步。</p><button class="button" data-action="reload-collection">${icon("refresh")}重新同步</button></section>`;
+        return `${account}<section class="online-category-panel" aria-label="我的 Bangumi 分类"><div class="online-category-label"><span>收藏分类</span><small>只读同步</small></div><div class="online-categories">${categories}</div></section>${s.collection.error ? onlineErrorBanner(s.collection.error, "reload-collection") : ""}<section class="home-section"><div class="section-heading"><div><h2>${onlineCategory(s.collection.subjectType).label}收藏</h2><p>${s.collection.collectionType === null ? "全部状态" : collectionStatusLabel(s.collection.collectionType)} · 条目详情会额外读取完整简介与章节</p></div><div class="pagination"><button class="icon-button" data-action="collection-prev" ${canPrev ? "" : "disabled"} aria-label="上一页">${icon("chevron-left")}</button><span>${Math.floor(s.collection.offset / s.collection.limit) + 1} / ${Math.max(1, Math.ceil(s.collection.total / s.collection.limit))}</span><button class="icon-button" data-action="collection-next" ${canNext ? "" : "disabled"} aria-label="下一页">${icon("chevron-right")}</button></div></div><div class="filter-pills collection-filters">${filters}</div>${content}</section>`;
+      }
+
+      function collectionCard(entry) {
+        const total = entry.subjectType === 1 ? entry.volumes || entry.eps : entry.totalEpisodes || entry.eps;
+        const watched = entry.subjectType === 1 ? entry.volumeStatus : entry.episodeStatus;
+        const percent = total ? Math.min(100, (watched / total) * 100) : 0;
+        const badge = `<span class="poster-badge">${escapeHtml(collectionStatusLabel(entry.collectionType))}${entry.private ? ` · ${icon("key")}` : ""}</span>`;
+        const progress = total ? `<div class="poster-progress"><span style="width:${percent}%"></span></div>` : "";
+        const rating = entry.myRating ? `<span class="score">${icon("star")}我的 ${entry.myRating}</span><span class="dot"></span>` : entry.score ? `<span class="score">${icon("star")}${entry.score.toFixed(1)}</span><span class="dot"></span>` : "";
+        return `<article class="media-card" tabindex="0" role="button" data-action="open-subject" data-id="${entry.bgmId}" aria-label="查看 ${escapeHtml(metaName(entry))}">${posterImage(entry, metaName(entry), `${badge}${progress}`)}<div class="media-info"><div class="media-title" title="${escapeHtml(metaName(entry))}">${escapeHtml(metaName(entry))}</div><div class="media-subtitle">${rating}<span>${total ? `已看 ${watched} / ${total} ${entry.subjectType === 1 ? "卷" : entry.subjectType === 3 ? "条" : "集"}` : escapeHtml(entry.date || "日期未知")}</span></div></div></article>`;
+      }
 
       function onlineCategory(type) {
         return onlineCategories.find((category) => category.type === type) || onlineCategories[1];
@@ -332,6 +418,45 @@
         }
       }
 
+      async function loadCollection(subjectType = s.collection.subjectType, collectionType = s.collection.collectionType, offset = 0) {
+        const request = ++s.collection.request;
+        s.collection.subjectType = subjectType;
+        s.collection.collectionType = collectionType;
+        s.collection.offset = offset;
+        s.collection.loading = true;
+        s.collection.loaded = false;
+        s.collection.error = null;
+        s.collection.items = [];
+        render(false);
+        try {
+          if (s.auth?.state !== "connected") await refreshBangumiAuth();
+          if (s.auth?.state !== "connected") throw new Error(s.auth?.error || "请先登录 Bangumi，再读取你的收藏");
+          const page = await invoke("bangumi_collections", {
+            subjectType,
+            collectionType,
+            offset,
+            limit: s.collection.limit,
+          });
+          if (request !== s.collection.request) return;
+          s.collection.user = page.user;
+          s.collection.items = page.items;
+          s.collection.total = page.total;
+          s.collection.offset = page.offset;
+          s.collection.limit = page.limit || s.collection.limit;
+          s.collection.loaded = true;
+        } catch (error) {
+          if (request !== s.collection.request) return;
+          s.collection.error = String(error);
+          s.collection.total = 0;
+          void refreshBangumiAuth().catch(() => {});
+        } finally {
+          if (request === s.collection.request) {
+            s.collection.loading = false;
+            render(false);
+          }
+        }
+      }
+
       async function loadCalendar() {
         const request = ++s.calendar.request;
         s.calendar.loading = true;
@@ -356,11 +481,16 @@
       }
 
       async function openSubject(id) {
-        openModal("subject", { id, loading: true, detail: null });
+        const collected = s.collection.items.find((entry) => entry.bgmId === id) || null;
+        openModal("subject", { id, loading: true, detail: null, collection: collected });
         try {
           const detail = await invoke("subject_detail", { id });
           if (ctx.state.modal?.type === "subject" && ctx.state.modal.id === id) {
-            ctx.state.modal = { type: "subject", id, loading: false, detail };
+            if (collected) {
+              const index = s.collection.items.findIndex((entry) => entry.bgmId === id);
+              if (index >= 0) s.collection.items[index] = { ...collected, ...detail.meta };
+            }
+            ctx.state.modal = { type: "subject", id, loading: false, detail, collection: collected };
             renderModal();
           }
         } catch (error) {
@@ -371,15 +501,386 @@
         }
       }
 
+      function formatEpisodeSort(sort) {
+        return Number.isInteger(sort) ? String(sort) : Number(sort).toFixed(1);
+      }
+
+      function episodeActions(episode, title) {
+        const action = `data-action="play-episode" data-id="${episode.id}" data-sort="${episode.sort}" data-title="${escapeHtml(title)}"`;
+        return `<button class="episode-number" type="button" ${action} aria-label="播放第 ${formatEpisodeSort(episode.sort)} 集">${formatEpisodeSort(episode.sort)}</button><button class="icon-button episode-play-button" type="button" ${action} aria-label="打开第 ${formatEpisodeSort(episode.sort)} 集播放面板">${icon("play")}</button>`;
+      }
+
       function subjectModal() {
         if (ctx.state.modal.loading) {
           return modalFrame("Bangumi 条目", `<div class="loading-state"><div class="loading-spinner"></div><span>正在读取条目与章节信息…</span></div>`, "", true);
         }
         const { meta, episodes, episodeError } = ctx.state.modal.detail;
         const facts = [meta.score ? `★ ${meta.score.toFixed(1)}` : "", meta.rank ? `排名 #${meta.rank}` : "", meta.date || "日期未知", meta.totalEpisodes ? `${meta.totalEpisodes} 集` : meta.volumes ? `${meta.volumes} 卷` : ""].filter(Boolean);
+        const watch = meta.subjectType === 2 ? `<button class="button primary" data-action="open-watch" data-id="${meta.bgmId}" data-title="${escapeHtml(metaName(meta))}">${icon("play")}直接看番</button>` : "";
         const bind = ctx.state.bindingPath ? `<button class="button primary" data-action="bind-subject" data-id="${meta.bgmId}">${icon("link")}绑定到此收藏</button>` : "";
-        const episodeList = episodes.length ? `<div class="online-episode-list">${episodes.map((episode) => `<div class="online-episode"><span class="episode-number">${Number.isInteger(episode.sort) ? episode.sort : episode.sort.toFixed(1)}</span><div class="online-episode-copy"><strong>${escapeHtml(episode.nameCn || episode.name || "未命名")}</strong><span>${escapeHtml(episode.airdate || "放送日期未知")}${episode.duration ? ` · ${escapeHtml(episode.duration)}` : ""}</span></div></div>`).join("")}</div>` : `<p class="form-hint">${escapeHtml(episodeError || "这个条目暂时没有章节信息。")}</p>`;
-        return modalFrame("Bangumi 条目", `<div class="subject-modal-hero"><div class="subject-modal-cover">${meta.image ? `<img alt="${escapeHtml(metaName(meta))}" data-cover-url="${escapeHtml(meta.image)}" />` : ""}</div><div class="subject-modal-copy"><div class="detail-kicker">${subjectTypeLabel(meta.subjectType)} · ID ${meta.bgmId}</div><h2>${escapeHtml(metaName(meta))}</h2><p class="subject-original">${escapeHtml(meta.name || "")}</p><div class="subject-facts">${facts.map((fact) => `<span class="fact-chip">${escapeHtml(fact)}</span>`).join("")}</div><div class="tag-row">${(meta.tags || []).slice(0, 10).map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join("")}</div><div class="detail-actions"><button class="button" data-action="open-subject-page" data-id="${meta.bgmId}">${icon("external")}在浏览器打开</button>${bind}</div></div></div><section class="modal-section"><h3>简介</h3><p>${escapeHtml(meta.summary || "这个条目暂时没有简介。")}</p></section><section class="modal-section"><h3>章节与剧集</h3>${episodeList}</section>`, "", false);
+        const episodeList = episodes.length
+          ? `<div class="online-episode-list">${episodes.map((episode) => {
+              const episodeTitle = metaName(meta);
+              return `<div class="online-episode">${episodeActions(episode, episodeTitle)}<div class="online-episode-copy"><strong>${escapeHtml(episode.nameCn || episode.name || "未命名")}</strong><span>${escapeHtml(episode.airdate || "放送日期未知")}${episode.duration ? ` · ${escapeHtml(episode.duration)}` : ""}</span></div></div>`;
+            }).join("")}</div>`
+          : `<p class="form-hint">${escapeHtml(episodeError || "这个条目暂时没有章节信息。")}</p>`;
+        const collected = ctx.state.modal.collection;
+        const personalTotal = meta.subjectType === 1 ? meta.volumes || meta.eps : meta.totalEpisodes || meta.eps;
+        const personalWatched = collected ? (meta.subjectType === 1 ? collected.volumeStatus : collected.episodeStatus) : 0;
+        const personalPercent = personalTotal ? Math.min(100, (personalWatched / personalTotal) * 100) : 0;
+        const personal = collected ? `<section class="modal-section personal-collection"><div class="detail-section-title"><span>我的 Bangumi</span><span>${escapeHtml(collectionStatusLabel(collected.collectionType))}${collected.private ? " · 私有" : ""}</span></div><div class="personal-collection-facts"><span><small>我的评分</small><strong>${collected.myRating ? `${collected.myRating} / 10` : "未评分"}</strong></span><span><small>观看进度</small><strong>${personalWatched} / ${personalTotal || "—"} ${meta.subjectType === 1 ? "卷" : meta.subjectType === 3 ? "条" : "集"}</strong></span>${collected.updatedAt ? `<span><small>最近更新</small><strong>${escapeHtml(new Date(collected.updatedAt).toLocaleDateString("zh-CN"))}</strong></span>` : ""}</div><div class="progress-track"><span style="width:${personalPercent}%"></span></div>${collected.comment ? `<p class="personal-comment">${escapeHtml(collected.comment)}</p>` : ""}${collected.personalTags?.length ? `<div class="tag-row" style="margin-top:9px">${collected.personalTags.map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join("")}</div>` : ""}<p class="form-hint">这里只读展示 Bangumi 账号中的收藏信息，不会修改线上状态。</p></section>` : "";
+        return modalFrame("Bangumi 条目", `<div class="subject-modal-hero"><div class="subject-modal-cover">${meta.image ? `<img alt="${escapeHtml(metaName(meta))}" data-cover-url="${escapeHtml(meta.image)}" />` : ""}</div><div class="subject-modal-copy"><div class="detail-kicker">${subjectTypeLabel(meta.subjectType)} · ID ${meta.bgmId}</div><h2>${escapeHtml(metaName(meta))}</h2><p class="subject-original">${escapeHtml(meta.name || "")}</p><div class="subject-facts">${facts.map((fact) => `<span class="fact-chip">${escapeHtml(fact)}</span>`).join("")}</div><div class="tag-row">${(meta.tags || []).slice(0, 10).map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join("")}</div><div class="detail-actions">${watch}<button class="button" data-action="open-subject-page" data-id="${meta.bgmId}">${icon("external")}Bangumi 页面</button>${bind}</div></div></div>${personal}<section class="modal-section"><h3>简介</h3><p>${escapeHtml(meta.summary || "这个条目暂时没有简介。")}</p></section><section class="modal-section"><h3>章节与剧集</h3>${episodeList}</section>`, "", false);
+      }
+
+      function watchHost(url) {
+        try { return new URL(url).host; } catch { return "未知来源"; }
+      }
+
+      function watchKindLabel(kind) {
+        if (kind === "hls") return "HLS 流媒体";
+        return kind === "video" ? "直链视频" : "官方页面";
+      }
+
+      function watchLinkEpisodeId(link) {
+        return Number(link.episodeId) || 0;
+      }
+
+      function scopedWatchLinks() {
+        const episodeId = Number(s.watch.episodeId) || 0;
+        return s.watch.links.filter((link) => {
+          const linkEpisodeId = watchLinkEpisodeId(link);
+          return linkEpisodeId === episodeId || linkEpisodeId === 0;
+        });
+      }
+
+      function preferredWatchLink() {
+        const links = scopedWatchLinks();
+        const episodeId = Number(s.watch.episodeId) || 0;
+        const exact = links.filter((link) => watchLinkEpisodeId(link) === episodeId);
+        const general = links.filter((link) => watchLinkEpisodeId(link) === 0);
+        return links.find((link) => link.id === s.watch.selectedLinkId)
+          || exact.find((link) => link.kind !== "page")
+          || exact[0]
+          || general.find((link) => link.kind !== "page")
+          || general[0]
+          || links[0]
+          || null;
+      }
+
+      function watchEpisodeIndex() {
+        return s.watch.episodes.findIndex((episode) => Number(episode.sort) === Number(s.watch.episodeSort));
+      }
+
+      function watchEpisodeLabel() {
+        if (!s.watch.episodeId) return "通用观看入口";
+        const episode = s.watch.episode || s.watch.episodes.find((entry) => Number(entry.id) === Number(s.watch.episodeId));
+        const name = episode?.nameCn || episode?.name;
+        return `第 ${formatEpisodeSort(s.watch.episodeSort)} 集${name ? ` · ${name}` : ""}`;
+      }
+
+      function watchEpisodeNavHtml() {
+        if (!s.watch.episodes.length) return "";
+        const index = watchEpisodeIndex();
+        const previous = index > 0 ? s.watch.episodes[index - 1] : null;
+        const next = index >= 0 ? s.watch.episodes[index + 1] : s.watch.episodes[0];
+        return `<nav class="watch-episode-nav" aria-label="切换章节"><button class="button small" type="button" data-action="watch-prev-episode" ${previous ? "" : "disabled"}>${icon("chevron-left")}上一集</button><span>${s.watch.episodeId ? `${index >= 0 ? `${index + 1} / ${s.watch.episodes.length}` : "章节"} · ${escapeHtml(watchEpisodeLabel())}` : "通用 · 通用观看入口"}</span><button class="button small" type="button" data-action="watch-next-episode" ${next ? "" : "disabled"}>下一集${icon("chevron-right")}</button></nav>`;
+      }
+
+      function watchLinkHtml(link) {
+        const selected = link.id === preferredWatchLink()?.id;
+        const scope = watchLinkEpisodeId(link) === 0 ? "通用" : `第 ${formatEpisodeSort(link.episodeSort)} 集`;
+        return `<article class="watch-link ${selected ? "selected" : ""}"><div class="watch-link-copy"><span class="watch-link-kind">${link.kind === "page" ? icon("external") : icon("play")}${watchKindLabel(link.kind)} · ${scope}</span><strong title="${escapeHtml(link.label)}">${escapeHtml(link.label)}</strong><span>${escapeHtml(watchHost(link.url))}</span></div><div class="watch-link-actions"><button class="button small" data-action="play-watch-link" data-id="${link.id}">${icon("play")}${link.kind === "page" ? "打开" : "播放"}</button><button class="button small" data-action="open-watch-url" data-url="${escapeHtml(link.url)}">${icon("external")}浏览器</button><button class="icon-button" data-action="delete-watch-link" data-id="${link.id}" aria-label="删除 ${escapeHtml(link.label)}">${icon("trash")}</button></div></article>`;
+      }
+
+      function watchLevelLabel(level, index) {
+        if (level.attrs?.NAME || level.name) return level.attrs?.NAME || level.name;
+        if (level.height) return `${level.height}p`;
+        if (level.bitrate) return `${Math.round(level.bitrate / 1000)} kbps`;
+        return `档位 ${index + 1}`;
+      }
+
+      function setWatchPlayerStatus(message, error = false) {
+        const status = $("#watch-player-status");
+        if (!status) return;
+        status.textContent = message;
+        status.classList.toggle("error", error);
+      }
+
+      function showWatchQuality() {
+        const slot = $("#watch-quality-slot");
+        if (!slot || !s.watch.levels.length) return;
+        const options = s.watch.levels.map((level, index) => `<option value="${index}">${escapeHtml(watchLevelLabel(level, index))}</option>`).join("");
+        slot.innerHTML = `<label class="watch-quality" for="watch-quality">画质<select class="text-input" id="watch-quality"><option value="-1">自动</option>${options}</select></label>`;
+        const select = $("#watch-quality");
+        if (select) select.value = String(s.watch.currentLevel);
+      }
+
+      function stopWatchHls() {
+        s.watch.hls?.destroy();
+        s.watch.hls = null;
+        s.watch.levels = [];
+        s.watch.currentLevel = -1;
+        s.watch.networkRetries = 0;
+        const video = $("#watch-player");
+        const qualitySlot = $("#watch-quality-slot");
+        if (qualitySlot) qualitySlot.innerHTML = "";
+        if (video) {
+          video.pause();
+          video.removeAttribute("src");
+          video.load();
+        }
+      }
+
+      function mountWatchPlayer() {
+        if (ctx.state.modal?.type !== "watch") return;
+        const selected = preferredWatchLink();
+        const video = $("#watch-player");
+        if (!selected || !video || selected.kind === "page") return;
+        if (selected.kind !== "hls") {
+          video.src = selected.url;
+          setWatchPlayerStatus("若无法播放，可能是格式、防盗链或链接已过期。");
+          return;
+        }
+        if (window.Hls?.isSupported()) {
+          const hls = new Hls({
+            enableWorker: true,
+            workerPath: new URL("vendor/hls.worker.js", document.baseURI).href,
+            backBufferLength: 30,
+            xhrSetup(xhr, url) {
+              try {
+                const target = new URL(url, document.baseURI);
+                if (target.protocol !== "https:" || target.username || target.password) throw new Error("unsafe stream URL");
+              } catch {
+                xhr.abort();
+                setWatchPlayerStatus("播放列表包含了不安全的非 HTTPS 地址，已停止加载。", true);
+              }
+            },
+          });
+          s.watch.hls = hls;
+          s.watch.networkRetries = 0;
+          hls.attachMedia(video);
+          hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+            s.watch.levels = data.levels;
+            s.watch.currentLevel = -1;
+            hls.currentLevel = -1;
+            showWatchQuality();
+            setWatchPlayerStatus(`已解析 ${data.levels.length} 档画质，默认自动选择。`);
+            video.play().catch(() => {});
+          });
+          hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
+            const level = hls.levels[data.level];
+            if (level) setWatchPlayerStatus(`正在播放 · ${watchLevelLabel(level, data.level)}${s.watch.currentLevel === -1 ? " · 自动" : ""}`);
+          });
+          hls.on(Hls.Events.ERROR, (_, data) => {
+            if (!data.fatal) return;
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR && s.watch.networkRetries < 2) {
+              s.watch.networkRetries += 1;
+              setWatchPlayerStatus(`网络读取失败，正在重试（${s.watch.networkRetries}/2）…`);
+              hls.startLoad();
+              return;
+            }
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+              setWatchPlayerStatus("媒体解码异常，正在恢复播放…");
+              hls.recoverMediaError();
+              return;
+            }
+            setWatchPlayerStatus(`HLS 播放失败：${data.error?.message || data.details || "来源不可用"}。可尝试浏览器打开。`, true);
+            stopWatchHls();
+          });
+          hls.loadSource(selected.url);
+          setWatchPlayerStatus("正在解析 HLS 主播放列表…");
+          return;
+        }
+        if (video.canPlayType("application/vnd.apple.mpegurl") || video.canPlayType("application/x-mpegURL")) {
+          video.src = selected.url;
+          setWatchPlayerStatus("正在使用系统 HLS 播放器加载…");
+          return;
+        }
+        setWatchPlayerStatus("当前 WebView 不支持 HLS 播放，可尝试在浏览器打开。", true);
+      }
+
+      function watchModal() {
+        const { id, title } = ctx.state.modal;
+        const links = scopedWatchLinks();
+        const selected = preferredWatchLink();
+        const episodeHeading = s.watch.episodeId ? `第 ${formatEpisodeSort(s.watch.episodeSort)} 集` : "通用入口";
+        const platforms = watchPlatforms.map((platform) => `<button class="watch-platform" type="button" data-action="open-watch-search" data-provider="${platform.id}"><span class="watch-platform-mark platform-${platform.id}">${platform.mark}</span><span><strong>${platform.label}</strong><small>${platform.note}</small></span>${icon("external")}</button>`).join("");
+        const player = selected && selected.kind !== "page"
+          ? `<section class="watch-player-section"><div class="watch-section-heading"><div><span class="watch-section-kicker">${selected.kind === "hls" ? "HLS STREAM" : "DIRECT VIDEO"}</span><h3>${escapeHtml(selected.label)}</h3></div><button class="button small" data-action="open-watch-url" data-url="${escapeHtml(selected.url)}">${icon("external")}浏览器打开</button></div><video id="watch-player" controls playsinline preload="metadata"></video><p id="watch-player-status" class="form-hint">正在准备播放器…</p><div id="watch-quality-slot"></div></section>`
+          : selected
+            ? `<section class="watch-player-section"><div class="watch-section-heading"><div><span class="watch-section-kicker">OFFICIAL PAGE</span><h3>${escapeHtml(selected.label)}</h3></div><button class="button primary small" data-action="open-watch-url" data-url="${escapeHtml(selected.url)}">${icon("external")}在浏览器打开</button></div><p class="form-hint">页面类链接会在系统浏览器打开，版权、登录与播放权限由平台决定。</p></section>`
+            : "";
+        const linksHtml = links.length
+          ? `<section class="watch-section"><div class="watch-section-heading"><div><span class="watch-section-kicker">YOUR LINKS</span><h3>${s.watch.episodeId ? "本集与通用入口" : "通用观看入口"}</h3></div><span class="watch-count">${links.length} 个</span></div><div class="watch-link-list">${links.map(watchLinkHtml).join("")}</div></section>`
+          : `<div class="watch-empty">${icon("link")}<div><strong>${s.watch.episodeId ? "这一集还没有保存来源" : "还没有保存观看入口"}</strong><span>优先使用本集来源，没有时可回退到通用入口；也可以加载公开测试片源验证播放器。</span><div class="watch-empty-actions"><button class="button primary small" type="button" data-action="load-watch-demo">${icon("play")}测试播放器</button><button class="button small" type="button" data-action="focus-watch-form">${icon("plus")}添加来源</button></div></div></div>`;
+        const scopeHint = s.watch.episodeId
+          ? `保存后仅对「${escapeHtml(watchEpisodeLabel())}」生效，不影响其他集数。`
+          : "保存为通用入口后，没有本集专属来源的章节也可以使用。";
+        return `<div class="watch-drawer-backdrop" data-action="backdrop"><aside class="watch-drawer" role="dialog" aria-modal="true" aria-labelledby="watch-drawer-title"><header class="watch-drawer-header"><div><span class="watch-section-kicker">NOW WATCHING · ${escapeHtml(title)}</span><h2 id="watch-drawer-title">${escapeHtml(title)} · ${episodeHeading}</h2><p>${escapeHtml(watchEpisodeLabel())}</p></div><button class="icon-button" type="button" data-action="close-modal" aria-label="关闭播放面板">${icon("close")}</button></header><div class="watch-drawer-body">${watchEpisodeNavHtml()}${s.watch.error ? `<div class="online-error">${icon("close")}<span>${escapeHtml(s.watch.error)}</span></div>` : ""}${s.watch.loading && !s.watch.loaded ? `<div class="loading-state"><div class="loading-spinner"></div><span>正在读取已保存的观看入口…</span></div>` : `${player}${linksHtml}`}<details class="watch-options" ${links.length ? "" : "open"}><summary>正版平台搜索<span>在系统浏览器打开</span></summary><div class="watch-platforms">${platforms}</div></details><details class="watch-source-details" id="watch-source-details" ${links.length ? "" : "open"}><summary>${s.watch.episodeId ? "为这一集添加来源" : "添加通用观看入口"}<span>仅保存你有权使用的 HTTPS 地址</span></summary><form id="watch-link-form" data-subject-id="${id}" data-episode-id="${s.watch.episodeId}" data-episode-sort="${s.watch.episodeSort}"><div class="watch-form-grid"><label class="form-label" for="watch-link-label">名称<input class="text-input" id="watch-link-label" name="label" maxlength="120" placeholder="${s.watch.episodeId ? `例如：第 ${formatEpisodeSort(s.watch.episodeSort)} 集来源` : "例如：通用来源 / 官方页面"}" required /></label><label class="form-label" for="watch-link-kind">类型<select class="text-input" id="watch-link-kind" name="kind"><option value="video">HTTPS 直链视频</option><option value="hls">HLS 流媒体（m3u8）</option><option value="page">官方页面</option></select></label></div><label class="form-label" for="watch-link-url">链接<input class="text-input" id="watch-link-url" name="url" type="url" maxlength="4096" placeholder="https://…" required /></label><p class="form-hint">${scopeHint}</p><div class="watch-form-footer"><p class="form-hint">支持 MP4 / WebM / Ogg 直链和 HLS 主/媒体播放列表；HLS 需允许浏览器跨域读取（CORS）。不绕过登录、DRM 或防盗链，签名链接可能过期。</p><button class="button primary" type="submit">${icon("plus")}保存入口</button></div></form></details><p class="form-hint watch-disclaimer">客户端不内置影视来源，不主动抓取页面；公开测试片源仅用于验证播放器，不代表本集内容。</p></div></aside></div>`;
+      }
+
+      async function openWatch(id, title, options = {}) {
+        stopWatchHls();
+        const returnModal = ctx.state.modal?.type === "subject" ? ctx.state.modal : null;
+        const sourceEpisodes = options.episodes || ctx.state.modal?.detail?.episodes || [];
+        const episodesBySort = new Map();
+        for (const entry of sourceEpisodes) {
+          const sort = Number(entry.sort);
+          if (!episodesBySort.has(sort)) episodesBySort.set(sort, entry);
+        }
+        const episodes = [...episodesBySort.values()];
+        const episodeId = Number(options.episodeId) || 0;
+        const requestedSort = Number(options.episodeSort);
+        const episodeSort = Number.isFinite(requestedSort) && requestedSort >= 0 ? requestedSort : 0;
+        const episode = options.episode || episodes.find((entry) => Number(entry.id) === episodeId) || null;
+        s.watch = {
+          links: [], selectedLinkId: null, loading: true, loaded: false, error: null,
+          request: s.watch.request + 1, hls: null, levels: [], currentLevel: -1, networkRetries: 0,
+          episodeId, episodeSort, episode, episodes, returnModal,
+        };
+        openModal("watch", { id, title });
+        await loadWatchLinks(id);
+      }
+
+      async function openEpisode(element) {
+        if (ctx.state.modal?.type !== "subject") return;
+        const { meta, episodes } = ctx.state.modal.detail;
+        const episodeId = Number(element.dataset.id);
+        const episodeSort = Number(element.dataset.sort);
+        const episode = episodes.find((entry) => Number(entry.id) === episodeId);
+        if (!episode || !Number.isSafeInteger(episodeId) || episodeId <= 0 || !Number.isFinite(episodeSort)) return;
+        await openWatch(meta.bgmId, metaName(meta), { episodeId, episodeSort, episode, episodes });
+      }
+
+      function selectWatchEpisode(episode) {
+        if (!episode) return;
+        s.watch.episodeId = Number(episode.id);
+        s.watch.episodeSort = Number(episode.sort);
+        s.watch.episode = episode;
+        s.watch.selectedLinkId = null;
+        renderModal();
+      }
+
+      function stepWatchEpisode(direction) {
+        const index = watchEpisodeIndex();
+        const target = index >= 0 ? s.watch.episodes[index + direction] : direction > 0 ? s.watch.episodes[0] : null;
+        if (target) selectWatchEpisode(target);
+      }
+
+      function focusWatchForm() {
+        const details = $("#watch-source-details");
+        if (!details) return;
+        details.open = true;
+        requestAnimationFrame(() => {
+          $("#watch-link-url", details)?.focus();
+          details.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+      }
+
+      function closeWatchModal() {
+        if (ctx.state.modal?.type !== "watch") return null;
+        stopWatchHls();
+        s.watch.request += 1;
+        const returnModal = s.watch.returnModal;
+        s.watch.returnModal = null;
+        return returnModal;
+      }
+
+      async function loadWatchLinks(id) {
+        const request = ++s.watch.request;
+        s.watch.loading = true;
+        s.watch.error = null;
+        renderModal();
+        try {
+          const links = await ctx.invoke("watch_links", { subjectId: id });
+          if (request !== s.watch.request) return;
+          s.watch.links = links;
+          s.watch.selectedLinkId = preferredWatchLink()?.id || null;
+          s.watch.loaded = true;
+        } catch (error) {
+          if (request !== s.watch.request) return;
+          s.watch.error = String(error);
+        } finally {
+          if (request === s.watch.request) {
+            s.watch.loading = false;
+            renderModal();
+          }
+        }
+      }
+
+      async function loadWatchDemo() {
+        const subjectId = Number(ctx.state.modal?.id);
+        if (ctx.state.modal?.type !== "watch" || !subjectId) return;
+        const button = $('[data-action="load-watch-demo"]');
+        if (button) ctx.setBusy(button, true);
+        try {
+          const saved = await ctx.invoke("save_watch_link", {
+            subjectId,
+            episodeId: Number(s.watch.episodeId) || 0,
+            episodeSort: Number(s.watch.episodeSort) || 0,
+            label: watchDemo.label,
+            url: watchDemo.url,
+            kind: "hls",
+          });
+          s.watch.selectedLinkId = saved.id;
+          await loadWatchLinks(subjectId);
+          ctx.toast("已加载公开测试片源（非本集内容）");
+        } catch (error) {
+          ctx.toast(error, "error");
+        } finally {
+          if (button) ctx.setBusy(button, false);
+        }
+      }
+
+      async function saveWatchLink(form) {
+        const id = Number(form.dataset.subjectId);
+        const button = $('button[type="submit"]', form);
+        const data = new FormData(form);
+        ctx.setBusy(button, true);
+        try {
+          const saved = await ctx.invoke("save_watch_link", {
+            subjectId: id,
+            episodeId: Number(form.dataset.episodeId) || 0,
+            episodeSort: Number(form.dataset.episodeSort) || 0,
+            label: String(data.get("label") || "").trim(),
+            url: String(data.get("url") || "").trim(),
+            kind: String(data.get("kind") || "video"),
+          });
+          form.reset();
+          s.watch.episodeId = Number(saved.episodeId) || 0;
+          s.watch.episodeSort = Number(saved.episodeSort) || 0;
+          s.watch.selectedLinkId = saved.id;
+          await loadWatchLinks(id);
+          ctx.toast("观看入口已保存到本机");
+        } catch (error) {
+          ctx.toast(error, "error");
+        } finally {
+          ctx.setBusy(button, false);
+        }
+      }
+
+      async function deleteWatchLink(id) {
+        const subjectId = Number(ctx.state.modal?.id);
+        try {
+          await ctx.invoke("delete_watch_link", { subjectId, id });
+          s.watch.links = s.watch.links.filter((link) => link.id !== id);
+          s.watch.selectedLinkId = preferredWatchLink()?.id || null;
+          renderModal();
+          ctx.toast("观看入口已删除");
+        } catch (error) {
+          ctx.toast(error, "error");
+        }
+      }
+
+      async function openWatchUrl(url) {
+        try { await ctx.invoke("open_watch_url", { url }); } catch (error) { ctx.toast(error, "error"); }
+      }
+
+      async function openWatchSearch(provider) {
+        const title = String(ctx.state.modal?.title || "").trim();
+        const episodeSort = Number(s.watch.episodeSort) || 0;
+        const query = s.watch.episodeId ? `${title} 第${formatEpisodeSort(episodeSort)}集` : title;
+        try { await ctx.invoke("open_watch_search", { provider, query }); } catch (error) { ctx.toast(error, "error"); }
       }
 
       async function bindSubject(id) {
@@ -400,15 +901,18 @@
       }
 
       function heading(view) {
+        if (view === "collection") return ["MY BANGUMI", "我的 Bangumi"];
         if (view === "online") return [s.online.keyword ? "BANGUMI SEARCH" : "BANGUMI EXPLORE", s.online.keyword ? "在线搜索" : "Bangumi 浏览"];
         return ["MOEKOO RS", view];
       }
 
       function renderHtml(view) {
+        if (view === "collection") return collectionHtml();
         return view === "online" ? onlineHtml() : "";
       }
 
       function renderActions(view) {
+        if (view === "collection") return `<button class="button" data-action="reload-collection">${icon("refresh")}<span>同步收藏</span></button>`;
         if (view === "online") {
           return `<button class="button" data-action="reload-online">${icon("refresh")}<span>${s.online.keyword ? "刷新结果" : "刷新首页"}</span></button>`;
         }
@@ -416,11 +920,21 @@
       }
 
       async function activate(view) {
+        if (view === "collection" && !s.collection.loaded) await loadCollection();
         if (view === "online" && !s.online.loaded) await loadOnlineHome();
       }
 
       async function handleAction(action, element) {
         switch (action) {
+          case "reload-collection": await loadCollection(s.collection.subjectType, s.collection.collectionType, s.collection.offset); break;
+          case "collection-category": await loadCollection(Number(element.dataset.type), s.collection.collectionType, 0); break;
+          case "collection-filter": await loadCollection(s.collection.subjectType, element.dataset.type === "" ? null : Number(element.dataset.type), 0); break;
+          case "collection-prev":
+            if (s.collection.offset > 0) await loadCollection(s.collection.subjectType, s.collection.collectionType, Math.max(0, s.collection.offset - s.collection.limit));
+            break;
+          case "collection-next":
+            if (s.collection.offset + s.collection.limit < s.collection.total) await loadCollection(s.collection.subjectType, s.collection.collectionType, s.collection.offset + s.collection.limit);
+            break;
           case "reload-online":
             if (s.online.keyword) await loadOnline(s.online.keyword, s.online.type, s.online.offset);
             else await loadOnlineHome(s.online.type);
@@ -460,6 +974,23 @@
             break;
           case "bind-subject": await bindSubject(Number(element.dataset.id)); break;
           case "open-subject": await openSubject(Number(element.dataset.id)); break;
+          case "open-watch": await openWatch(Number(element.dataset.id), element.dataset.title || metaName(ctx.state.modal?.detail?.meta)); break;
+          case "play-episode": await openEpisode(element); break;
+          case "watch-prev-episode": stepWatchEpisode(-1); break;
+          case "watch-next-episode": stepWatchEpisode(1); break;
+          case "focus-watch-form": focusWatchForm(); break;
+          case "load-watch-demo": await loadWatchDemo(); break;
+          case "open-watch-search": await openWatchSearch(element.dataset.provider); break;
+          case "play-watch-link": {
+            const link = s.watch.links.find((entry) => entry.id === Number(element.dataset.id));
+            if (!link) break;
+            s.watch.selectedLinkId = link.id;
+            if (link.kind === "page") await openWatchUrl(link.url);
+            else renderModal();
+            break;
+          }
+          case "open-watch-url": await openWatchUrl(element.dataset.url); break;
+          case "delete-watch-link": await deleteWatchLink(Number(element.dataset.id)); break;
           case "open-subject-page":
             try { await invoke("open_subject", { id: Number(element.dataset.id) }); } catch (error) { toast(error, "error"); }
             break;
@@ -487,6 +1018,10 @@
           await saveAccessToken(form);
           return true;
         }
+        if (form.id === "watch-link-form") {
+          await saveWatchLink(form);
+          return true;
+        }
         if (form.id === "bind-form") {
           const id = Number(new FormData(form).get("subjectId"));
           if (!Number.isSafeInteger(id) || id <= 0) {
@@ -505,10 +1040,22 @@
         return false;
       }
 
+      function handleChange(target) {
+        if (target.id !== "watch-quality") return;
+        const level = Number(target.value);
+        if (!s.watch.hls || !Number.isInteger(level) || level < -1 || level >= s.watch.levels.length) return;
+        s.watch.currentLevel = level;
+        s.watch.hls.currentLevel = level;
+        setWatchPlayerStatus(level === -1 ? "已切换为自动画质。" : `已切换到 ${watchLevelLabel(s.watch.levels[level], level)}。`);
+      }
+
       return {
-        views: ["online"], heading, renderHtml, renderActions,
-        activate, handleAction, handleSubmit,
-        modalHtml: (type) => type === "subject" ? subjectModal() : "",
+        views: ["online", "collection"], heading, renderHtml, renderActions,
+        activate, handleAction, handleSubmit, handleChange,
+        modalWillRender: stopWatchHls,
+        modalDidRender: mountWatchPlayer,
+        modalWillClose: closeWatchModal,
+        modalHtml: (type) => type === "subject" ? subjectModal() : type === "watch" ? watchModal() : "",
         auth: {
           id: "bangumi",
           label: "Bangumi",

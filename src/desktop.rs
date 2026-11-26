@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use base64::Engine;
+use reqwest::Url;
 use reqwest::blocking::Client as HttpClient;
 use serde::Serialize;
 
 use crate::asmr;
 use crate::auth;
 use crate::auth_center::{AuthCenter, AuthUser, ModuleAuthStatus};
-use crate::bangumi::{CalendarDay, Client, Episode, Meta, SearchPage};
-use crate::db::Db;
+use crate::bangumi::{CalendarDay, Client, CollectionPage, Episode, Meta, SearchPage};
+use crate::db::{Db, WatchLink};
 use crate::media_server::MediaServer;
 use crate::model::{Item, Kind, WatchStatus};
 use crate::subtitle::Subtitle;
@@ -227,6 +228,74 @@ fn normalize_watched(mut episodes: Vec<u32>, total: u32) -> Vec<u32> {
     episodes.sort_unstable();
     episodes.dedup();
     episodes
+}
+
+fn validate_subject_id(id: u64) -> CommandResult<()> {
+    if id == 0 || id > i64::MAX as u64 {
+        return Err("Bangumi ID 必须大于 0".to_string());
+    }
+    Ok(())
+}
+
+fn validate_episode_id(episode_id: Option<u64>) -> CommandResult<u64> {
+    let value = episode_id.unwrap_or(0);
+    if value > i64::MAX as u64 {
+        return Err("章节 ID 无效".to_string());
+    }
+    Ok(value)
+}
+
+fn validate_episode_sort(episode_sort: Option<f32>) -> CommandResult<f32> {
+    let value = episode_sort.unwrap_or(0.0);
+    if !value.is_finite() || value < 0.0 || value > 100_000.0 {
+        return Err("章节编号必须是非负有效数字".to_string());
+    }
+    Ok(if value == 0.0 { 0.0 } else { value })
+}
+
+fn validate_watch_url(url: &str) -> CommandResult<String> {
+    let url = url.trim();
+    if url.is_empty() || url.len() > 4096 {
+        return Err("观看链接长度无效".to_string());
+    }
+    let parsed = Url::parse(url).map_err(|_| "观看链接不是有效的 URL".to_string())?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err("观看链接必须使用 HTTPS".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("观看链接不能包含账号或密码".to_string());
+    }
+    Ok(url.to_string())
+}
+
+fn encode_query(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::new();
+    for byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(*byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push(HEX[(byte >> 4) as usize] as char);
+            encoded.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    encoded
+}
+
+fn watch_search_url(provider: &str, query: &str) -> CommandResult<String> {
+    let query = query.trim();
+    if query.is_empty() || query.len() > 200 {
+        return Err("搜索关键词长度无效".to_string());
+    }
+    let encoded = encode_query(query);
+    match provider {
+        "bilibili" => Ok(format!("https://search.bilibili.com/all?keyword={encoded}")),
+        "youku" => Ok(format!("https://so.youku.com/search_video/q_{encoded}")),
+        "iqiyi" => Ok(format!("https://so.iqiyi.com/so/q_{encoded}")),
+        "tencent" => Ok(format!("https://v.qq.com/x/search/?q={encoded}")),
+        _ => Err("不支持的正版视频平台".to_string()),
+    }
 }
 
 #[tauri::command]
@@ -573,6 +642,24 @@ pub async fn online_search(
 }
 
 #[tauri::command]
+pub async fn bangumi_collections(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    subject_type: u8,
+    collection_type: Option<u8>,
+    offset: u32,
+    limit: u32,
+) -> CommandResult<CollectionPage> {
+    let client = lock_state(&state)?.bangumi.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        client
+            .collections(subject_type, collection_type, offset, limit)
+            .map_err(err)
+    })
+    .await
+    .map_err(|error| format!("读取 Bangumi 收藏失败: {error}"))?
+}
+
+#[tauri::command]
 pub async fn asmr_login(
     state: tauri::State<'_, Mutex<DesktopState>>,
     name: String,
@@ -605,6 +692,7 @@ pub async fn asmr_login(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn asmr_browse(
     state: tauri::State<'_, Mutex<DesktopState>>,
     keyword: String,
@@ -735,7 +823,9 @@ pub async fn asmr_subtitle(
                 return Err("ASMR UTF-16 字幕数据不完整".to_string());
             }
             let units: Vec<u16> = bytes[2..]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
             String::from_utf16(&units).map_err(err)?
@@ -744,7 +834,9 @@ pub async fn asmr_subtitle(
                 return Err("ASMR UTF-16 字幕数据不完整".to_string());
             }
             let units: Vec<u16> = bytes[2..]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
                 .collect();
             String::from_utf16(&units).map_err(err)?
@@ -801,6 +893,79 @@ pub async fn subject_detail(
     })
     .await
     .map_err(|error| format!("读取 Bangumi 详情失败: {error}"))?
+}
+
+#[tauri::command]
+pub fn watch_links(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    subject_id: u64,
+) -> CommandResult<Vec<WatchLink>> {
+    validate_subject_id(subject_id)?;
+    let state = lock_state(&state)?;
+    let db = Db::open(&state.db_path).map_err(err)?;
+    db.watch_links(subject_id).map_err(err)
+}
+
+#[tauri::command]
+pub fn save_watch_link(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    subject_id: u64,
+    episode_id: Option<u64>,
+    episode_sort: Option<f32>,
+    label: String,
+    url: String,
+    kind: String,
+) -> CommandResult<WatchLink> {
+    validate_subject_id(subject_id)?;
+    let episode_id = validate_episode_id(episode_id)?;
+    let episode_sort = validate_episode_sort(episode_sort)?;
+    let label = label.trim();
+    if label.is_empty() || label.len() > 120 {
+        return Err("观看链接名称长度无效".to_string());
+    }
+    if !matches!(kind.as_str(), "video" | "hls" | "page") {
+        return Err("观看链接类型无效".to_string());
+    }
+    let url = validate_watch_url(&url)?;
+    let state = lock_state(&state)?;
+    let db = Db::open(&state.db_path).map_err(err)?;
+    db.save_watch_link(subject_id, episode_id, episode_sort, label, &url, &kind)
+        .map_err(err)
+}
+
+#[tauri::command]
+pub fn delete_watch_link(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    subject_id: u64,
+    id: i64,
+) -> CommandResult<bool> {
+    validate_subject_id(subject_id)?;
+    if id <= 0 {
+        return Err("观看链接 ID 无效".to_string());
+    }
+    let state = lock_state(&state)?;
+    let db = Db::open(&state.db_path).map_err(err)?;
+    db.delete_watch_link(subject_id, id).map_err(err)
+}
+
+#[tauri::command]
+pub async fn open_watch_url(url: String) -> CommandResult<()> {
+    let url = validate_watch_url(&url)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        open::that(url).map_err(|error| format!("打开观看链接失败: {error}"))
+    })
+    .await
+    .map_err(|error| format!("打开网页任务失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn open_watch_search(provider: String, query: String) -> CommandResult<()> {
+    let url = watch_search_url(&provider, &query)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        open::that(url).map_err(|error| format!("打开正版平台搜索失败: {error}"))
+    })
+    .await
+    .map_err(|error| format!("打开网页任务失败: {error}"))?
 }
 
 #[tauri::command]
@@ -934,6 +1099,7 @@ pub fn run(
             open_login_page,
             open_access_token_page,
             online_search,
+            bangumi_collections,
             asmr_login,
             asmr_browse,
             asmr_detail,
@@ -941,6 +1107,11 @@ pub fn run(
             asmr_subtitle,
             asmr_translate,
             subject_detail,
+            watch_links,
+            save_watch_link,
+            delete_watch_link,
+            open_watch_url,
+            open_watch_search,
             calendar,
             cover,
             open_path,
@@ -978,6 +1149,66 @@ mod tests {
     fn tracking_status_requires_a_known_value() {
         assert_eq!(parse_status("doing").unwrap(), WatchStatus::Doing);
         assert!(parse_status("unknown").is_err());
+    }
+
+    #[test]
+    fn watch_urls_require_https_without_credentials() {
+        assert_eq!(
+            validate_watch_url(" https://media.example.com/ep01.mp4 ").unwrap(),
+            "https://media.example.com/ep01.mp4"
+        );
+        for invalid in [
+            "http://media.example.com/ep01.mp4",
+            "file:///D:/ep01.mp4",
+            "javascript:alert(1)",
+            "https://user:password@media.example.com/ep01.mp4",
+            "not a url",
+        ] {
+            assert!(validate_watch_url(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn watch_episode_ids_allow_general_episodes_and_reject_overflow() {
+        assert_eq!(validate_episode_id(None).unwrap(), 0);
+        assert_eq!(validate_episode_id(Some(91_001)).unwrap(), 91_001);
+        assert!(validate_episode_id(Some(i64::MAX as u64 + 1)).is_err());
+    }
+
+    #[test]
+    fn watch_episode_sorts_allow_general_fractional_and_special_episodes() {
+        assert_eq!(validate_episode_sort(None).unwrap(), 0.0);
+        assert_eq!(validate_episode_sort(Some(1.0)).unwrap(), 1.0);
+        assert_eq!(validate_episode_sort(Some(13.5)).unwrap(), 13.5);
+        for invalid in [
+            Some(-1.0),
+            Some(f32::NAN),
+            Some(f32::INFINITY),
+            Some(100_001.0),
+        ] {
+            assert!(validate_episode_sort(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn official_watch_searches_encode_titles_and_reject_unknown_providers() {
+        assert_eq!(
+            watch_search_url("bilibili", "葬送的芙莉莲").unwrap(),
+            "https://search.bilibili.com/all?keyword=%E8%91%AC%E9%80%81%E7%9A%84%E8%8A%99%E8%8E%89%E8%8E%B2"
+        );
+        assert_eq!(
+            watch_search_url("tencent", "Frieren S01E01").unwrap(),
+            "https://v.qq.com/x/search/?q=Frieren%20S01E01"
+        );
+        assert!(watch_search_url("unknown", "Frieren").is_err());
+        assert!(watch_search_url("bilibili", "").is_err());
+    }
+
+    #[test]
+    fn watch_subject_ids_must_fit_sqlite() {
+        assert!(validate_subject_id(400_602).is_ok());
+        assert!(validate_subject_id(0).is_err());
+        assert!(validate_subject_id(i64::MAX as u64 + 1).is_err());
     }
 
     #[test]

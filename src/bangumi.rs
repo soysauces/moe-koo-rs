@@ -102,6 +102,68 @@ pub struct SearchPage {
     pub limit: u32,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectedSubject {
+    #[serde(flatten)]
+    pub meta: Meta,
+    pub my_rating: u8,
+    pub collection_type: u8,
+    pub comment: String,
+    pub personal_tags: Vec<String>,
+    pub episode_status: u32,
+    pub volume_status: u32,
+    pub updated_at: String,
+    pub private: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionPage {
+    pub user: BangumiUser,
+    pub items: Vec<CollectedSubject>,
+    pub total: u64,
+    pub offset: u32,
+    pub limit: u32,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct UserCollection {
+    #[serde(default)]
+    rate: u8,
+    #[serde(default)]
+    r#type: u8,
+    #[serde(default)]
+    comment: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    ep_status: u32,
+    #[serde(default)]
+    vol_status: u32,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    private: bool,
+    subject: Subject,
+}
+
+impl From<UserCollection> for CollectedSubject {
+    fn from(collection: UserCollection) -> Self {
+        Self {
+            meta: Meta::from(collection.subject),
+            my_rating: collection.rate,
+            collection_type: collection.r#type,
+            comment: collection.comment,
+            personal_tags: collection.tags,
+            episode_status: collection.ep_status,
+            volume_status: collection.vol_status,
+            updated_at: collection.updated_at,
+            private: collection.private,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Weekday {
@@ -311,6 +373,49 @@ impl Client {
                 "{API}/subjects?type={subject_type}&sort={sort}&limit={PAGE_SIZE}&offset={offset}"
             ))?;
             Ok(response.into_page())
+        })
+    }
+
+    pub fn collections(
+        &self,
+        subject_type: u8,
+        collection_type: Option<u8>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<CollectionPage> {
+        if ![1, 2, 3, 4, 6].contains(&subject_type) {
+            anyhow::bail!("不支持的 Bangumi 条目类型");
+        }
+        if collection_type.is_some_and(|kind| !(1..=5).contains(&kind)) {
+            anyhow::bail!("不支持的 Bangumi 收藏状态");
+        }
+        if !(1..=50).contains(&limit) {
+            anyhow::bail!("收藏分页大小必须在 1 到 50 之间");
+        }
+        if !self.has_access_token() {
+            anyhow::bail!("请先登录 Bangumi，再读取你的收藏");
+        }
+        let user = self.me()?;
+        let mut url = reqwest::Url::parse("https://api.bgm.tv/")?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("Bangumi 收藏地址无效"))?
+            .extend(["v0", "users", &user.username, "collections"]);
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("subject_type", &subject_type.to_string());
+            if let Some(kind) = collection_type {
+                query.append_pair("type", &kind.to_string());
+            }
+            query.append_pair("offset", &offset.to_string());
+            query.append_pair("limit", &limit.to_string());
+        }
+        let response: Paged<UserCollection> = self.get_json(url.as_str())?;
+        Ok(CollectionPage {
+            user,
+            items: response.data.into_iter().map(Into::into).collect(),
+            total: response.total,
+            offset: response.offset,
+            limit: response.limit,
         })
     }
 
@@ -600,7 +705,7 @@ struct Subject {
     name: Option<String>,
     #[serde(default)]
     name_cn: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "short_summary")]
     summary: Option<String>,
     #[serde(default, alias = "air_date")]
     date: Option<String>,
@@ -608,6 +713,8 @@ struct Subject {
     images: Option<Images>,
     #[serde(default)]
     rating: Option<Rating>,
+    #[serde(default)]
+    score: Option<f32>,
     #[serde(default)]
     tags: Option<Vec<Tag>>,
     #[serde(default)]
@@ -641,7 +748,8 @@ impl From<Subject> for Meta {
             score: subject
                 .rating
                 .as_ref()
-                .and_then(|r| r.score)
+                .and_then(|rating| rating.score)
+                .or(subject.score)
                 .unwrap_or_default(),
             rank: subject
                 .rating
@@ -1043,6 +1151,46 @@ mod tests {
         assert_eq!(value["username"], "demo");
         assert!(value.get("email").is_none());
         assert!(value.get("regTime").is_none());
+    }
+
+    #[test]
+    fn parses_account_collection_with_slim_subject() {
+        let page: Paged<UserCollection> = serde_json::from_str(
+            r#"{"total":1,"offset":0,"limit":30,"data":[{
+                "subject_id":400602,"subject_type":2,"rate":8,"type":3,
+                "comment":"继续追番","tags":["治愈"],"ep_status":12,"vol_status":0,
+                "updated_at":"2026-11-26T10:00:00+08:00","private":true,
+                "subject":{"id":400602,"type":2,"name":"葬送のフリーレン",
+                "name_cn":"葬送的芙莉莲","short_summary":"简介","date":"2023-09-29",
+                "images":{"large":"https://x/cover.jpg"},"score":8.5,"rank":43,
+                "tags":[{"name":"奇幻","count":100}],"eps":28,"volumes":0,
+                "collection_total":1000}}]}"#,
+        )
+        .unwrap();
+        let collected = CollectedSubject::from(page.data.into_iter().next().unwrap());
+        assert_eq!(collected.meta.bgm_id, 400602);
+        assert_eq!(collected.meta.display_name(), "葬送的芙莉莲");
+        assert_eq!(collected.meta.summary, "简介");
+        assert_eq!(collected.meta.score, 8.5);
+        assert_eq!(collected.meta.rank, 43);
+        assert_eq!(collected.my_rating, 8);
+        assert_eq!(collected.collection_type, 3);
+        assert_eq!(collected.episode_status, 12);
+        assert_eq!(collected.personal_tags, vec!["治愈"]);
+        assert!(collected.private);
+
+        let value = serde_json::to_value(collected).unwrap();
+        assert_eq!(value["bgmId"], 400602);
+        assert_eq!(value["myRating"], 8);
+        assert_eq!(value["episodeStatus"], 12);
+        assert!(value.get("subject").is_none());
+    }
+
+    #[test]
+    fn account_collection_requires_login_before_network_access() {
+        let client = Client::new(Some("http://127.0.0.1:9")).unwrap();
+        let error = client.collections(2, None, 0, 30).unwrap_err();
+        assert!(error.to_string().contains("请先登录 Bangumi"));
     }
 
     #[test]

@@ -111,7 +111,7 @@ impl MediaServer {
         Ok(Self {
             base_url: format!(
                 "http://{}",
-                SocketAddr::new(local_addr.ip().into(), local_addr.port())
+                SocketAddr::new(local_addr.ip(), local_addr.port())
             ),
             state,
             shutdown,

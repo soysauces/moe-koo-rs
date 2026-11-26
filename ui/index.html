@@ -55,12 +55,6 @@
           <button class="nav-item active" data-view="library"><span data-icon="library"></span><span>我的收藏</span><kbd>1</kbd></button>
         </nav>
 
-        <div class="sidebar-section">
-          <div class="sidebar-label"><span>收藏目录</span><button class="icon-button subtle" data-action="settings" aria-label="管理收藏目录" data-icon="settings"></button></div>
-          <div id="sidebar-roots" class="sidebar-roots"></div>
-          <button class="add-root-link" data-action="add-root"><span data-icon="plus"></span>添加收藏目录</button>
-        </div>
-
         <div class="sidebar-footer">
           <div class="local-badge"><span class="status-dot"></span><div><strong>本地优先</strong><span>数据只保存在你的电脑</span></div></div>
           <button id="account-indicator" class="account-indicator sidebar-account" type="button" data-action="open-account-center" aria-label="打开账号中心"></button>
@@ -87,6 +81,7 @@
     <div id="account-root"></div>
     <div id="toast-region" class="toast-region" aria-live="polite"></div>
     <script src="module-registry.js" defer></script>
+    <script src="vendor/hls.min.js" defer></script>
     <script src="modules/bangumi.js" defer></script>
     <script src="modules/asmr.js" defer></script>
     <script src="app.js" defer></script>

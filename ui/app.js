@@ -139,11 +139,6 @@ function renderShell() {
     <button class="nav-item ${state.view === "library" ? "active" : ""}" data-view="library"><span data-icon="library"></span><span>我的收藏</span><kbd>1</kbd></button>
     ${moduleItems.map((item) => `<button class="nav-item ${state.view === item.view ? "active" : ""}" data-view="${escapeHtml(item.view)}"><span data-icon="${escapeHtml(item.icon || "compass")}"></span><span>${escapeHtml(item.label)}</span>${item.shortcut ? `<kbd>${escapeHtml(item.shortcut)}</kbd>` : ""}</button>`).join("")}`;
   hydrateIcons(nav);
-  const roots = $("#sidebar-roots");
-  roots.innerHTML = state.roots.length
-    ? state.roots.map((root) => `<div class="root-mini" title="${escapeHtml(root)}">${icon("folder")}<span>${escapeHtml(pathBasename(root))}</span></div>`).join("")
-    : `<div class="root-mini empty">${icon("folder")}<span>还没有收藏目录</span></div>`;
-  hydrateIcons(roots);
   hydrateIcons($(".sidebar"));
   applyTheme();
   renderAccountIndicator();
@@ -417,13 +412,16 @@ async function scanLibrary(button) {
 }
 
 function openModal(type, extra = {}) {
+  window.MoeKooModules?.forModal?.(state.modal?.type)?.modalWillClose?.();
   state.modal = { type, ...extra };
   renderModal();
 }
 
 function closeModal() {
-  state.modal = null;
-  $("#modal-root").innerHTML = "";
+  const module = window.MoeKooModules?.forModal?.(state.modal?.type);
+  state.modal = module?.modalWillClose?.() || null;
+  if (state.modal) renderModal();
+  else $("#modal-root").innerHTML = "";
 }
 
 function renderModal() {
@@ -435,9 +433,11 @@ function renderModal() {
   if (state.modal.type === "settings") root.innerHTML = settingsModal();
   if (state.modal.type === "add-root") root.innerHTML = addRootModal();
   const module = window.MoeKooModules?.forModal?.(state.modal.type);
+  module?.modalWillRender?.();
   if (module) root.innerHTML = module.modalHtml(state.modal.type);
   hydrateIcons(root);
   observeCovers(root);
+  module?.modalDidRender?.(state.modal.type);
 }
 
 function renderAccountPanel() {
@@ -604,7 +604,7 @@ async function handleAction(action, element) {
     case "reload": location.reload(); break;
     case "add-root": openModal("add-root"); break;
     case "settings": openModal("settings"); break;
-    case "open-account-center": openAccountCenter(); break;
+    case "open-account-center": openAccountCenter(element.dataset.provider || ""); break;
     case "close-account-center": closeAccountCenter(); break;
     case "refresh-auth": await loadAuthCenter(); break;
     case "close-modal": closeModal(); break;

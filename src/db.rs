@@ -4,12 +4,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 
 use crate::bangumi::Meta;
 use crate::model::{Item, Kind, WatchStatus};
 
 pub const DB_FILE: &str = "moe-koo-rs.db";
 const LEGACY_DB_FILE: &str = "bangumi-rs.db";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchLink {
+    pub id: i64,
+    pub subject_id: u64,
+    pub episode_id: u64,
+    pub episode_sort: f32,
+    pub label: String,
+    pub url: String,
+    pub kind: String,
+    pub created_at: i64,
+}
 
 pub fn default_db_path() -> PathBuf {
     if let Some(custom) = std::env::var_os("MOE_KOO_RS_DB") {
@@ -100,6 +114,19 @@ impl Db {
                 nsfw            INTEGER NOT NULL DEFAULT 0,
                 fetched_at      INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS watch_links (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                subject_id   INTEGER NOT NULL,
+                episode_id   INTEGER NOT NULL DEFAULT 0 CHECK (episode_id >= 0),
+                episode_sort REAL    NOT NULL DEFAULT 0 CHECK (episode_sort >= 0),
+                label        TEXT    NOT NULL,
+                url          TEXT    NOT NULL,
+                kind         TEXT    NOT NULL CHECK (kind IN ('video', 'hls', 'page')),
+                created_at   INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (subject_id, episode_id, url)
+            );
+            CREATE INDEX IF NOT EXISTS idx_watch_links_subject ON watch_links(subject_id, episode_id);
             "#,
         )?;
 
@@ -113,6 +140,57 @@ impl Db {
         self.ensure_column("metadata", "volumes", "INTEGER NOT NULL DEFAULT 0")?;
         self.ensure_column("metadata", "total_episodes", "INTEGER NOT NULL DEFAULT 0")?;
         self.ensure_column("metadata", "nsfw", "INTEGER NOT NULL DEFAULT 0")?;
+        self.ensure_watch_link_schema()?;
+        Ok(())
+    }
+
+    fn ensure_watch_link_schema(&self) -> Result<()> {
+        let schema: String = self.conn.query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'watch_links'",
+            [],
+            |row| row.get(0),
+        )?;
+        if schema.contains("'hls'")
+            && schema.contains("episode_id")
+            && schema.contains("episode_sort")
+        {
+            return Ok(());
+        }
+        let episode_id_value = if schema.contains("episode_id") {
+            "episode_id"
+        } else {
+            "0"
+        };
+        let episode_sort_value = if schema.contains("episode_sort") {
+            "episode_sort"
+        } else {
+            "0"
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute_batch(
+            &format!(
+                r#"
+                DROP INDEX IF EXISTS idx_watch_links_subject;
+                ALTER TABLE watch_links RENAME TO watch_links_legacy;
+                CREATE TABLE watch_links (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    subject_id   INTEGER NOT NULL,
+                    episode_id   INTEGER NOT NULL DEFAULT 0 CHECK (episode_id >= 0),
+                    episode_sort REAL    NOT NULL DEFAULT 0 CHECK (episode_sort >= 0),
+                    label        TEXT    NOT NULL,
+                    url          TEXT    NOT NULL,
+                    kind         TEXT    NOT NULL CHECK (kind IN ('video', 'hls', 'page')),
+                    created_at   INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE (subject_id, episode_id, url)
+                );
+                INSERT INTO watch_links (id, subject_id, episode_id, episode_sort, label, url, kind, created_at)
+                    SELECT id, subject_id, {episode_id_value}, {episode_sort_value}, label, url, kind, created_at FROM watch_links_legacy;
+                DROP TABLE watch_links_legacy;
+                CREATE INDEX idx_watch_links_subject ON watch_links(subject_id, episode_id);
+                "#,
+            ),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -325,6 +403,80 @@ impl Db {
             ],
         )?;
         Ok(updated)
+    }
+
+    pub fn watch_links(&self, subject_id: u64) -> Result<Vec<WatchLink>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, subject_id, episode_id, episode_sort, label, url, kind, created_at
+             FROM watch_links WHERE subject_id = ?1 ORDER BY episode_sort, id",
+        )?;
+        let rows = stmt.query_map([subject_id as i64], |row| {
+            Ok(WatchLink {
+                id: row.get(0)?,
+                subject_id: row.get::<_, i64>(1)?.max(0) as u64,
+                episode_id: row.get::<_, i64>(2)?.max(0) as u64,
+                episode_sort: row.get::<_, f64>(3)? as f32,
+                label: row.get(4)?,
+                url: row.get(5)?,
+                kind: row.get(6)?,
+                created_at: row.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_watch_link(
+        &self,
+        subject_id: u64,
+        episode_id: u64,
+        episode_sort: f32,
+        label: &str,
+        url: &str,
+        kind: &str,
+    ) -> Result<WatchLink> {
+        self.conn.execute(
+            "INSERT INTO watch_links (subject_id, episode_id, episode_sort, label, url, kind, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(subject_id, episode_id, url) DO UPDATE SET
+                 label = excluded.label,
+                 kind = excluded.kind,
+                 episode_sort = excluded.episode_sort",
+            params![
+                subject_id as i64,
+                episode_id as i64,
+                episode_sort,
+                label,
+                url,
+                kind,
+                now_secs()
+            ],
+        )?;
+        self.conn
+            .query_row(
+                "SELECT id, subject_id, episode_id, episode_sort, label, url, kind, created_at
+                 FROM watch_links WHERE subject_id = ?1 AND episode_id = ?2 AND url = ?3",
+                params![subject_id as i64, episode_id as i64, url],
+                |row| {
+                    Ok(WatchLink {
+                        id: row.get(0)?,
+                        subject_id: row.get::<_, i64>(1)?.max(0) as u64,
+                        episode_id: row.get::<_, i64>(2)?.max(0) as u64,
+                        episode_sort: row.get::<_, f64>(3)? as f32,
+                        label: row.get(4)?,
+                        url: row.get(5)?,
+                        kind: row.get(6)?,
+                        created_at: row.get(7)?,
+                    })
+                },
+            )
+            .map_err(Into::into)
+    }
+
+    pub fn delete_watch_link(&self, subject_id: u64, id: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "DELETE FROM watch_links WHERE subject_id = ?1 AND id = ?2",
+            params![subject_id as i64, id],
+        )? > 0)
     }
 
     pub fn last_scan(&self) -> Result<Option<u64>> {
@@ -624,6 +776,120 @@ mod tests {
 
         db.save_scan(&roots, &[]).unwrap();
         assert!(db.metadata_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_watch_links_migrate_without_losing_entries() {
+        let db = Db::open_in_memory().unwrap();
+        db.conn
+            .execute_batch(
+                r#"
+                DROP INDEX idx_watch_links_subject;
+                DROP TABLE watch_links;
+                CREATE TABLE watch_links (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    subject_id INTEGER NOT NULL,
+                    label TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ('video', 'page')),
+                    created_at INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE (subject_id, url)
+                );
+                INSERT INTO watch_links (subject_id, label, url, kind, created_at)
+                VALUES (400_602, '旧入口', 'https://media.example.com/ep01.mp4', 'video', 1);
+                "#,
+            )
+            .unwrap();
+
+        db.ensure_watch_link_schema().unwrap();
+
+        let links = db.watch_links(400_602).unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].id, 1);
+        assert_eq!(links[0].label, "旧入口");
+        assert_eq!(links[0].episode_sort, 0.0);
+        assert_eq!(links[0].episode_id, 0);
+        let saved = db
+            .save_watch_link(
+                400_602,
+                91_001,
+                1.0,
+                "HLS 测试流",
+                "https://media.example.com/master.m3u8",
+                "hls",
+            )
+            .unwrap();
+        assert_eq!(saved.kind, "hls");
+        assert_eq!(saved.episode_sort, 1.0);
+    }
+
+    #[test]
+    fn watch_links_roundtrip_update_and_delete() {
+        let db = Db::open_in_memory().unwrap();
+        let saved = db
+            .save_watch_link(
+                400_602,
+                92_001,
+                1.0,
+                "第 1 集",
+                "https://media.example.com/frieren-01.mp4",
+                "video",
+            )
+            .unwrap();
+        assert_eq!(saved.subject_id, 400_602);
+        assert_eq!(saved.episode_id, 92_001);
+        assert_eq!(saved.episode_sort, 1.0);
+        assert_eq!(db.watch_links(400_602).unwrap().len(), 1);
+
+        let updated = db
+            .save_watch_link(
+                400_602,
+                92_001,
+                1.0,
+                "第一话",
+                "https://media.example.com/frieren-01.mp4",
+                "page",
+            )
+            .unwrap();
+        assert_eq!(updated.id, saved.id);
+        assert_eq!(updated.label, "第一话");
+        assert_eq!(updated.kind, "page");
+        assert_eq!(db.watch_links(400_602).unwrap().len(), 1);
+
+        db.save_watch_link(
+            400_602,
+            92_002,
+            2.0,
+            "第 2 集",
+            "https://media.example.com/frieren-01.mp4",
+            "video",
+        )
+        .unwrap();
+        db.save_watch_link(
+            400_602,
+            92_003,
+            13.5,
+            "特别篇",
+            "https://media.example.com/frieren-special.mp4",
+            "video",
+        )
+        .unwrap();
+        db.save_watch_link(
+            400_602,
+            92_004,
+            1.0,
+            "同号特别篇",
+            "https://media.example.com/frieren-special-01.mp4",
+            "video",
+        )
+        .unwrap();
+        assert_eq!(db.watch_links(400_602).unwrap().len(), 4);
+        assert!(db.watch_links(1).unwrap().is_empty());
+        assert!(db.delete_watch_link(400_602, saved.id).unwrap());
+        assert!(!db.delete_watch_link(400_602, saved.id).unwrap());
+        let links = db.watch_links(400_602).unwrap();
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[2].episode_sort, 13.5);
     }
 
     #[test]

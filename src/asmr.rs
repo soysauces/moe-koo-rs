@@ -546,9 +546,8 @@ impl Client {
     /// Serves a previously cached detail without requiring network access.
     pub fn detail(&self, work_id: &str) -> Result<AsmrDetail> {
         validate_work_id(work_id)?;
-        match self.read_detail(work_id) {
-            Ok(Some(cached)) => return Ok(cached.detail),
-            Ok(None) | Err(_) => {}
+        if let Ok(Some(cached)) = self.read_detail(work_id) {
+            return Ok(cached.detail);
         }
         self.refresh_detail(work_id)
     }
@@ -998,9 +997,7 @@ fn pair_subtitles(work: AsmrWork, files: &[AsmrTrack]) -> AsmrDetail {
             // A translated subtitle may live in another folder. Only a unique
             // basename match is safe; ambiguous matches are never guessed.
             let name = audio.path.rsplit('/').next().unwrap_or_default();
-            let Some(audio_stem) = file_stem(name) else {
-                return None;
-            };
+            let audio_stem = file_stem(name)?;
             let matches: Vec<&AsmrTrack> = subtitles
                 .iter()
                 .copied()
@@ -1023,7 +1020,7 @@ fn pair_subtitles(work: AsmrWork, files: &[AsmrTrack]) -> AsmrDetail {
     AsmrDetail { work, tracks }
 }
 
-fn pick_subtitle<'a>(mut subtitles: Vec<&'a AsmrTrack>) -> Option<&'a AsmrTrack> {
+fn pick_subtitle(mut subtitles: Vec<&AsmrTrack>) -> Option<&AsmrTrack> {
     subtitles.sort_by_key(|subtitle| {
         let extension = allowed_extension(&subtitle.path).unwrap_or_default();
         let priority = SUBTITLE_EXTENSIONS

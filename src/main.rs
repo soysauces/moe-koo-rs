@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod api_cache;
 mod app;
 mod asmr;
@@ -78,7 +80,9 @@ fn main() -> Result<()> {
 
     let mut status = None;
     if should_scan && !roots.is_empty() {
-        eprintln!("扫描 {} 个收藏根目录…", roots.len());
+        if opts.tui || opts.scan_only {
+            eprintln!("扫描 {} 个收藏根目录…", roots.len());
+        }
         let (count, files, errors) = scan_and_save(&mut database, &roots)?;
         items = database.items()?;
         status = Some(summary("扫描完成", count, files, errors));

@@ -86,7 +86,6 @@ impl Translator {
         std::thread::scope(|scope| {
             for _ in 0..4.min(texts.len().max(1)) {
                 let http = Arc::clone(&http);
-                let cache = cache.clone();
                 let target = target.clone();
                 let next = &next;
                 let translated = &translated;
@@ -214,10 +213,10 @@ fn google_text(value: &serde_json::Value) -> Result<String> {
         .context("Google 翻译结果结构无效")?;
     let mut output = String::new();
     for segment in segments {
-        if let Some(part) = segment.as_array().and_then(|array| array.first()) {
-            if let Some(text) = part.as_str() {
-                output.push_str(text);
-            }
+        if let Some(part) = segment.as_array().and_then(|array| array.first())
+            && let Some(text) = part.as_str()
+        {
+            output.push_str(text);
         }
     }
     if output.is_empty() {

@@ -222,11 +222,12 @@ fn strip_simple_html(text: &str) -> String {
             output.push_str(remaining);
             break;
         }
-        if let Some(end) = tail.find(['<', '>']) {
-            if tail.as_bytes()[end] == b'>' && is_html_tag(&tail[..end]) {
-                remaining = &tail[end + 1..];
-                continue;
-            }
+        if let Some(end) = tail.find(['<', '>'])
+            && tail.as_bytes()[end] == b'>'
+            && is_html_tag(&tail[..end])
+        {
+            remaining = &tail[end + 1..];
+            continue;
         }
         output.push('<');
         remaining = tail;
@@ -252,23 +253,23 @@ fn decode_entities(text: &str) -> String {
             .char_indices()
             .take(33)
             .find_map(|(index, character)| (character == ';').then_some(index));
-        if let Some(end) = end {
-            if end <= 32 {
-                let entity = &tail[..end];
-                let decoded = match entity {
-                    "amp" => Some('&'),
-                    "lt" => Some('<'),
-                    "gt" => Some('>'),
-                    "quot" => Some('"'),
-                    "apos" => Some('\''),
-                    "nbsp" => Some(' '),
-                    _ => decode_numeric_entity(entity),
-                };
-                if let Some(decoded) = decoded {
-                    output.push(decoded);
-                    remaining = &tail[end + 1..];
-                    continue;
-                }
+        if let Some(end) = end
+            && end <= 32
+        {
+            let entity = &tail[..end];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ => decode_numeric_entity(entity),
+            };
+            if let Some(decoded) = decoded {
+                output.push(decoded);
+                remaining = &tail[end + 1..];
+                continue;
             }
         }
         output.push('&');
@@ -291,7 +292,11 @@ fn decode_numeric_entity(entity: &str) -> Option<char> {
 }
 
 fn parse_lrc(content: &str) -> Result<Vec<Cue>> {
-    let offset_ms = content.lines().filter_map(lrc_offset).last().unwrap_or(0);
+    let offset_ms = content
+        .lines()
+        .filter_map(lrc_offset)
+        .next_back()
+        .unwrap_or(0);
     let offset = offset_ms as f64 / 1000.0;
     let mut cues = Vec::new();
 

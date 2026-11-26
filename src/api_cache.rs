@@ -77,8 +77,8 @@ impl ApiCache {
         F: FnOnce() -> Result<T>,
     {
         let cached = self.get::<T>(key).ok().flatten();
-        if !force && cached.is_some() {
-            return Ok(cached.expect("cached value").value);
+        if !force && let Some(entry) = cached {
+            return Ok(entry.value);
         }
         match fetch() {
             Ok(value) => {
