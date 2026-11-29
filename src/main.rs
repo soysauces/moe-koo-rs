@@ -6,6 +6,7 @@ mod asmr;
 mod auth;
 mod auth_center;
 mod bangumi;
+mod comic;
 mod cover;
 mod db;
 mod desktop;

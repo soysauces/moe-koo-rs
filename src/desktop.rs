@@ -12,6 +12,7 @@ use crate::asmr;
 use crate::auth;
 use crate::auth_center::{AuthCenter, AuthUser, ModuleAuthStatus};
 use crate::bangumi::{CalendarDay, Client, CollectionPage, Episode, Meta, SearchPage};
+use crate::comic;
 use crate::db::{Db, WatchLink};
 use crate::media_server::MediaServer;
 use crate::model::{Item, Kind, WatchStatus};
@@ -30,6 +31,7 @@ pub struct DesktopState {
     bangumi: Arc<Client>,
     covers: Arc<HttpClient>,
     asmr: Arc<asmr::Client>,
+    comic: Arc<comic::Client>,
     auth_center: Arc<AuthCenter>,
     media_server: Arc<MediaServer>,
     translator: Arc<Translator>,
@@ -871,6 +873,197 @@ pub async fn asmr_translate(
 }
 
 #[tauri::command]
+pub async fn comic_ranking(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    kind: String,
+    page: u32,
+    refresh: bool,
+) -> CommandResult<comic::ComicList> {
+    if !matches!(kind.as_str(), "week" | "month") {
+        return Err("不支持的 18comic 榜单".to_string());
+    }
+    if !(1..=2000).contains(&page) {
+        return Err("18comic 榜单页码无效".to_string());
+    }
+    let client = lock_state(&state)?.comic.clone();
+    tauri::async_runtime::spawn_blocking(move || client.ranking(&kind, page, refresh).map_err(err))
+        .await
+        .map_err(|error| format!("读取 18comic 榜单失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn comic_search(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    keyword: String,
+    page: u32,
+    refresh: bool,
+) -> CommandResult<comic::ComicList> {
+    let keyword = keyword.trim();
+    if keyword.is_empty() || keyword.len() > 160 {
+        return Err("请输入有效的 18comic 搜索关键词".to_string());
+    }
+    if !(1..=2000).contains(&page) {
+        return Err("18comic 搜索页码无效".to_string());
+    }
+    let client = lock_state(&state)?.comic.clone();
+    let keyword = keyword.to_string();
+    tauri::async_runtime::spawn_blocking(move || client.search(&keyword, page, refresh).map_err(err))
+        .await
+        .map_err(|error| format!("18comic 搜索失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn comic_detail(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    album_id: String,
+    refresh: bool,
+) -> CommandResult<comic::ComicAlbum> {
+    let album_id = album_id.trim();
+    if album_id.is_empty() || album_id.len() > 64 {
+        return Err("18comic 作品 ID 无效".to_string());
+    }
+    let client = lock_state(&state)?.comic.clone();
+    let album_id = album_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || client.album(&album_id, refresh).map_err(err))
+        .await
+        .map_err(|error| format!("读取 18comic 作品失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn comic_chapter(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    chapter_id: String,
+    refresh: bool,
+) -> CommandResult<comic::ComicChapter> {
+    let chapter_id = chapter_id.trim();
+    if chapter_id.is_empty() || chapter_id.len() > 64 {
+        return Err("18comic 章节 ID 无效".to_string());
+    }
+    let client = lock_state(&state)?.comic.clone();
+    let chapter_id = chapter_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || client.chapter(&chapter_id, refresh).map_err(err))
+        .await
+        .map_err(|error| format!("读取 18comic 章节失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn comic_page(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    chapter_id: String,
+    index: usize,
+    refresh: bool,
+) -> CommandResult<comic::ComicPage> {
+    let chapter_id = chapter_id.trim();
+    if chapter_id.is_empty() || chapter_id.len() > 64 || index > 10_000 {
+        return Err("18comic 页码参数无效".to_string());
+    }
+    let (client, server) = {
+        let state = lock_state(&state)?;
+        (state.comic.clone(), state.media_server.clone())
+    };
+    let chapter_id = chapter_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = client
+            .page(&chapter_id, index, refresh)
+            .map_err(err)?;
+        let token = server.register(&path).map_err(err)?;
+        Ok(comic::ComicPage {
+            index,
+            url: server.url(&token),
+            cached: true,
+        })
+    })
+    .await
+    .map_err(|error| format!("缓存 18comic 图片失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn comic_cache_chapter(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    chapter_id: String,
+) -> CommandResult<comic::ComicCacheReport> {
+    let chapter_id = chapter_id.trim();
+    if chapter_id.is_empty() || chapter_id.len() > 64 {
+        return Err("18comic 章节 ID 无效".to_string());
+    }
+    let client = lock_state(&state)?.comic.clone();
+    let chapter_id = chapter_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || client.cache_chapter(&chapter_id).map_err(err))
+        .await
+        .map_err(|error| format!("缓存 18comic 章节失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn comic_login(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    username: String,
+    password: String,
+) -> CommandResult<ModuleAuthStatus> {
+    let username = username.trim();
+    if username.is_empty() || username.len() > 160 || password.is_empty() || password.len() > 1024
+    {
+        return Err("请输入有效的 18comic 账号和密码".to_string());
+    }
+    let client = lock_state(&state)?.comic.clone();
+    let username = username.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = client.login(&username, &password).map_err(err)?;
+        let stored = session.to_stored().map_err(err)?;
+        if let Err(error) = auth::save_comic_session(&stored) {
+            client.clear_session();
+            return Err(error.to_string());
+        }
+        Ok(ModuleAuthStatus::connected(
+            "comic",
+            AuthUser {
+                id: session.uid.clone(),
+                username: session.username.clone(),
+                nickname: if session.nickname.is_empty() {
+                    session.username.clone()
+                } else {
+                    session.nickname.clone()
+                },
+                avatar: String::new(),
+            },
+            None,
+        ))
+    })
+    .await
+    .map_err(|error| format!("18comic 登录任务失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn comic_checkin(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+) -> CommandResult<comic::ComicCheckin> {
+    let client = lock_state(&state)?.comic.clone();
+    tauri::async_runtime::spawn_blocking(move || client.check_in().map_err(err))
+        .await
+        .map_err(|error| format!("18comic 签到任务失败: {error}"))?
+}
+
+#[tauri::command]
+pub fn comic_config(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+) -> CommandResult<comic::ComicConfig> {
+    Ok(lock_state(&state)?.comic.config())
+}
+
+#[tauri::command]
+pub fn comic_save_config(
+    state: tauri::State<'_, Mutex<DesktopState>>,
+    mirror: String,
+    api_hosts: Vec<String>,
+) -> CommandResult<comic::ComicConfig> {
+    if mirror.len() > 512 || api_hosts.len() > 32 || api_hosts.iter().any(|host| host.len() > 512)
+    {
+        return Err("18comic 线路配置无效".to_string());
+    }
+    let client = lock_state(&state)?.comic.clone();
+    client.save_config(&mirror, &api_hosts).map_err(err)
+}
+
+#[tauri::command]
 pub async fn subject_detail(
     state: tauri::State<'_, Mutex<DesktopState>>,
     id: u64,
@@ -987,11 +1180,14 @@ pub async fn cover(
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("封面地址必须使用 HTTP 或 HTTPS".to_string());
     }
-    let (db_path, client) = {
+    let (db_path, client, comic) = {
         let state = lock_state(&state)?;
-        (state.db_path.clone(), state.covers.clone())
+        (state.db_path.clone(), state.covers.clone(), state.comic.clone())
     };
     tauri::async_runtime::spawn_blocking(move || {
+        if comic::is_cover_url(&url) {
+            return comic.cover_data_url(&url);
+        }
         let cache_dir = db_path
             .parent()
             .map(|dir| dir.join("covers"))
@@ -1054,7 +1250,19 @@ pub fn run(
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
     let asmr = Arc::new(asmr::Client::new(proxy.as_deref(), &data_dir)?);
-    let media_server = Arc::new(MediaServer::start(&asmr.cache_dir().join("media"))?);
+    let comic = Arc::new(comic::Client::new(proxy.as_deref(), &data_dir)?);
+    let comic_auth_error: Option<String> = match auth::load_comic_session() {
+        Ok(Some(stored)) => match comic::ComicSession::from_stored(&stored) {
+            Ok(session) => {
+                comic.set_session(Some(session));
+                None
+            }
+            Err(error) => Some(error.to_string()),
+        },
+        Ok(None) => None,
+        Err(error) => Some(error.to_string()),
+    };
+    let media_server = Arc::new(MediaServer::start(&data_dir)?);
     let (asmr_token, asmr_auth_error) = match auth::load_asmr_token() {
         Ok(token) => (token, None),
         Err(error) => (None, Some(error.to_string())),
@@ -1064,8 +1272,10 @@ pub fn run(
     let auth_center = Arc::new(AuthCenter::new(
         bangumi.clone(),
         asmr.clone(),
+        comic.clone(),
         auth_error,
         asmr_auth_error,
+        comic_auth_error,
     ));
 
     tauri::Builder::default()
@@ -1076,6 +1286,7 @@ pub fn run(
             bangumi,
             covers,
             asmr,
+            comic,
             auth_center,
             media_server,
             translator,
@@ -1106,6 +1317,16 @@ pub fn run(
             asmr_play,
             asmr_subtitle,
             asmr_translate,
+            comic_ranking,
+            comic_search,
+            comic_detail,
+            comic_chapter,
+            comic_page,
+            comic_cache_chapter,
+            comic_login,
+            comic_checkin,
+            comic_config,
+            comic_save_config,
             subject_detail,
             watch_links,
             save_watch_link,

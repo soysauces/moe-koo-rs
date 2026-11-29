@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::asmr;
 use crate::auth;
 use crate::bangumi::{BangumiUser, Client};
+use crate::comic;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +35,17 @@ impl From<&asmr::AsmrUser> for AuthUser {
             id: user.id.clone(),
             username: user.name.clone(),
             nickname: user.name.clone(),
+            avatar: String::new(),
+        }
+    }
+}
+
+impl From<&comic::ComicUser> for AuthUser {
+    fn from(user: &comic::ComicUser) -> Self {
+        Self {
+            id: user.id.clone(),
+            username: user.username.clone(),
+            nickname: user.nickname.clone(),
             avatar: String::new(),
         }
     }
@@ -215,6 +227,53 @@ impl AuthProvider for AsmrAuth {
     }
 }
 
+struct ComicAuth {
+    client: Arc<comic::Client>,
+}
+
+impl AuthProvider for ComicAuth {
+    fn id(&self) -> &str {
+        "comic"
+    }
+
+    fn status(&self) -> ModuleAuthStatus {
+        let status = self.client.auth_status();
+        if status.connected {
+            if let Some(user) = status.user.as_ref() {
+                return ModuleAuthStatus::connected(self.id(), AuthUser::from(user), now_secs());
+            }
+        }
+        if status.expired {
+            let _ = auth::clear_comic_session();
+            return ModuleAuthStatus::unavailable(
+                self.id(),
+                "expired",
+                false,
+                status
+                    .error
+                    .unwrap_or_else(|| "18comic 登录已失效，请重新登录".to_string()),
+                now_secs(),
+            );
+        }
+        if let Some(error) = status.error {
+            return ModuleAuthStatus::unavailable(
+                self.id(),
+                "error",
+                status.token_stored,
+                error,
+                now_secs(),
+            );
+        }
+        ModuleAuthStatus::signed_out(self.id())
+    }
+
+    fn logout(&self) -> Result<()> {
+        let cleared = auth::clear_comic_session();
+        self.client.clear_session();
+        cleared
+    }
+}
+
 pub struct AuthCenter {
     providers: Vec<Box<dyn AuthProvider>>,
     startup_errors: Vec<(&'static str, String)>,
@@ -224,17 +283,24 @@ impl AuthCenter {
     pub fn new(
         bangumi: Arc<Client>,
         asmr: Arc<asmr::Client>,
+        comic: Arc<comic::Client>,
         bangumi_error: Option<String>,
         asmr_error: Option<String>,
+        comic_error: Option<String>,
     ) -> Self {
-        let startup_errors = [("bangumi", bangumi_error), ("asmr", asmr_error)]
-            .into_iter()
-            .filter_map(|(provider, error)| error.map(|error| (provider, error)))
-            .collect();
+        let startup_errors = [
+            ("bangumi", bangumi_error),
+            ("asmr", asmr_error),
+            ("comic", comic_error),
+        ]
+        .into_iter()
+        .filter_map(|(provider, error)| error.map(|error| (provider, error)))
+        .collect();
         Self {
             providers: vec![
                 Box::new(BangumiAuth { client: bangumi }),
                 Box::new(AsmrAuth { client: asmr }),
+                Box::new(ComicAuth { client: comic }),
             ],
             startup_errors,
         }

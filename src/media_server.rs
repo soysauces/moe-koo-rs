@@ -491,6 +491,12 @@ fn content_type(path: &Path) -> &'static str {
         Some(extension) if extension.eq_ignore_ascii_case("aac") => "audio/aac",
         Some(extension) if extension.eq_ignore_ascii_case("flac") => "audio/flac",
         Some(extension) if extension.eq_ignore_ascii_case("webm") => "video/webm",
+        Some(extension) if extension.eq_ignore_ascii_case("jpg") => "image/jpeg",
+        Some(extension) if extension.eq_ignore_ascii_case("jpeg") => "image/jpeg",
+        Some(extension) if extension.eq_ignore_ascii_case("png") => "image/png",
+        Some(extension) if extension.eq_ignore_ascii_case("webp") => "image/webp",
+        Some(extension) if extension.eq_ignore_ascii_case("gif") => "image/gif",
+        Some(extension) if extension.eq_ignore_ascii_case("avif") => "image/avif",
         _ => "application/octet-stream",
     }
 }
