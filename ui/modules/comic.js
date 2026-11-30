@@ -6,13 +6,14 @@
     actions: [
       "comic-account", "comic-logout", "comic-checkin", "reload-comic",
       "comic-config", "comic-mirror-preset",
-      "comic-tab", "comic-prev", "comic-next", "comic-open-album",
+      "comic-tab", "comic-rank-tab", "comic-prev", "comic-next", "comic-open-album",
       "comic-back", "comic-back-detail", "comic-open-chapter",
       "comic-prev-page", "comic-next-page", "comic-fit-toggle",
       "comic-cache-chapter", "comic-retry-page",
     ],
     forms: ["comic-search-form", "comic-login-form", "comic-config-form"],
     modals: ["comic-config"],
+    changes: ["comic-period"],
     create(ctx) {
       const defaultConfig = {
         mirror: "18comic.ink",
@@ -21,7 +22,7 @@
         effectiveApiHosts: [],
       };
       const s = {
-        tab: "week", keyword: "", items: [], page: 1, pageSize: 80, hasMore: false,
+        tab: "week", rankTab: "manga", period: 0, periods: [], keyword: "", items: [], page: 1, pageSize: 80, hasMore: false,
         loading: false, loaded: false, request: 0, error: null, cached: false, fallbackNote: null,
         detail: null, detailLoading: false, detailRequest: 0,
         reader: null, readerLoading: false, readerRequest: 0, readerObserver: null, readerUnloadObserver: null,
@@ -50,7 +51,7 @@
       }
 
       function comicTabLabel() {
-        return s.tab === "month" ? "月榜" : "周榜";
+        return s.tab === "month" ? "每月必看" : "每周必看";
       }
 
       function comicMirror() {
@@ -125,7 +126,19 @@
 
       function comicTitle() {
         if (s.keyword) return `“${escapeHtml(s.keyword)}”的搜索结果`;
-        return s.tab === "month" ? "本月热门漫画" : "本周热门漫画";
+        return s.tab === "month" ? "每月必看" : "每周必看";
+      }
+
+      function comicPeriodLabel(entry) {
+        const raw = String(entry?.time || entry?.title || "").replace(/\s+/g, " ").trim();
+        const match = raw.match(/第\s*(\d+)\s*期\s*(?:([\d.]+\s*[-–]\s*[\d.]+))?/);
+        if (match) return `第${match[1]}期${match[2] ? ` · ${match[2]}` : ""}`;
+        return raw || `第 ${entry?.value ?? ""} 期`;
+      }
+
+      function comicPeriodInfo() {
+        const entry = s.periods.find((period) => Number(period.value) === Number(s.period));
+        return entry ? comicPeriodLabel(entry) : "";
       }
 
       function comicAccountCardHtml() {
@@ -140,7 +153,7 @@
 
       function comicHeroHtml() {
         return `<section class="comic-hero">
-          <div class="comic-hero-copy"><span class="comic-kicker">18COMIC · PERMANENT CACHE</span><h2>周榜、月榜与漫画阅读</h2><p>浏览站点周榜、月榜并搜索作品；章节图片下载后永久保存在本地，只有点击刷新才会重新获取。</p><div class="comic-trust-row"><span>${icon("book")}周榜 / 月榜</span><span>${icon("search")}站内搜索</span><span>${icon("check")}永久图片缓存</span><span>${icon("user")}登录与签到</span></div></div>
+          <div class="comic-hero-copy"><span class="comic-kicker">18COMIC · PERMANENT CACHE</span><h2>每周必看、每月必看与漫画阅读</h2><p>浏览站点每周必看、每月必看并搜索作品；章节图片下载后永久保存在本地，只有点击刷新才会重新获取。</p><div class="comic-trust-row"><span>${icon("book")}每周 / 每月必看</span><span>${icon("search")}站内搜索</span><span>${icon("check")}永久图片缓存</span><span>${icon("user")}登录与签到</span></div></div>
           <div class="comic-hero-side">${comicAccountCardHtml()}<button class="button" data-action="comic-checkin" ${s.checkinLoading || s.auth?.state !== "connected" ? "disabled" : ""}>${icon("check")}${s.checkinLoading ? "签到中…" : "每日签到"}</button></div>
         </section>`;
       }
@@ -149,27 +162,51 @@
         const id = comicItemId(item);
         const title = item.title || "未命名作品";
         const meta = [item.author, item.category].filter(Boolean).join(" · ") || "18comic 作品";
+        const stats = [
+          item.likes ? `♥ ${number(item.likes)}` : "",
+          item.views ? `阅读 ${number(item.views)}` : "",
+          item.comments ? `评论 ${number(item.comments)}` : "",
+        ].filter(Boolean).join(" · ");
+        const tags = (item.tags || []).slice(0, 4).join(" / ");
         return `<article class="comic-work-card" tabindex="0" role="button" data-action="comic-open-album" data-id="${escapeHtml(id)}" aria-label="查看 ${escapeHtml(title)}">
           <div class="comic-work-cover"><div class="comic-cover-fallback">${icon("book")}</div>${comicCover(item) ? `<img alt="" loading="lazy" data-cover-url="${escapeHtml(comicCover(item))}" />` : ""}<span class="comic-cover-badge">${escapeHtml(s.keyword ? "搜索" : comicTabLabel())}</span></div>
-          <div class="comic-work-copy"><strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong><span>${escapeHtml(meta)}</span></div>
+          <div class="comic-work-copy"><strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong><span>${escapeHtml(meta)}</span>${stats ? `<span class="comic-work-stats">${escapeHtml(stats)}</span>` : ""}${tags ? `<span class="comic-work-tags">${escapeHtml(tags)}</span>` : ""}</div>
         </article>`;
       }
 
+      function comicRankingControls() {
+        const isMonth = s.tab === "month";
+        const rankTabs = [["manga", "日漫"], ...(isMonth ? [["hanman", "韓漫"]] : []), ["another", "其他"]]
+          .map(([value, label]) => `<button class="comic-tab ${s.rankTab === value ? "active" : ""}" data-action="comic-rank-tab" data-rank-tab="${value}">${label}</button>`)
+          .join("");
+        const periods = s.periods.length
+          ? s.periods.map((entry) => `<option value="${Number(entry.value)}" title="${escapeHtml(entry.time || entry.title || "")}" ${Number(entry.value) === Number(s.period) ? "selected" : ""}>${escapeHtml(comicPeriodLabel(entry))}</option>`).join("")
+          : `<option value="0">当前期</option>`;
+        return `<div class="comic-toolbar-top">
+          <div class="comic-tabs" role="tablist"><button class="comic-tab ${isMonth ? "" : "active"}" data-action="comic-tab" data-tab="week">${icon("calendar")}每周必看</button><button class="comic-tab ${isMonth ? "active" : ""}" data-action="comic-tab" data-tab="month">${icon("star")}每月必看</button></div>
+          <label class="comic-period-select" title="选择榜单期数">${icon("calendar")}<select id="comic-period" aria-label="选择榜单期数">${periods}</select></label>
+          <div class="comic-tabs comic-rank-tabs" role="tablist">${rankTabs}</div>
+        </div>`;
+      }
+
       function comicBrowseHtml() {
-        const weeklyEmpty = s.tab === "week" && !s.keyword;
-        const emptyTitle = weeklyEmpty ? "本周榜单暂时没有数据" : "没有找到漫画";
-        const emptyHint = weeklyEmpty
-          ? "18comic 服务端本周榜单当前为空，切换到月榜可以继续浏览。"
-          : "换一个关键词，或切换周榜 / 月榜再试。";
+        const isRanking = !s.keyword;
         const cards = s.items.length
           ? `<section class="comic-work-grid">${s.items.map(comicCard).join("")}</section>`
           : s.loading || (!s.loaded && !s.error)
             ? skeletonGrid(10)
-            : `<section class="empty-state"><div class="empty-illustration">${icon("book")}</div><h2>${emptyTitle}</h2><p>${emptyHint}</p></section>`;
+            : `<section class="empty-state"><div class="empty-illustration">${icon("book")}</div><h2>没有找到漫画</h2><p>${s.tab === "week" ? "这一期的每周必看可能还没更新，换一期或切到每月必看再试。" : "换一个关键词，或切换榜单分类再试。"}</p></section>`;
+        const headingRight = isRanking
+          ? ""
+          : `<div class="pagination"><button class="icon-button" data-action="comic-prev" ${s.page > 1 && !s.loading ? "" : "disabled"} aria-label="上一页">${icon("chevron-left")}</button><span>${s.page}</span><button class="icon-button" data-action="comic-next" ${s.hasMore && !s.loading ? "" : "disabled"} aria-label="下一页">${icon("chevron-right")}</button></div>`;
+        const periodInfo = comicPeriodInfo();
+        const subtitle = isRanking
+          ? [periodInfo, `${s.items.length} 部作品`, `共 ${s.periods.length} 期历史`, s.cached ? "本地缓存" : ""].filter(Boolean).join(" · ")
+          : `第 ${s.page} 页 · ${s.hasMore ? "还有更多" : "已是最后一页"}${s.cached ? " · 本地缓存" : ""}`;
         return `${comicHeroHtml()}
-          <section class="comic-filter-panel"><div class="comic-tabs" role="tablist"><button class="comic-tab ${!s.keyword && s.tab === "week" ? "active" : ""}" data-action="comic-tab" data-tab="week">${icon("calendar")}周榜</button><button class="comic-tab ${!s.keyword && s.tab === "month" ? "active" : ""}" data-action="comic-tab" data-tab="month">${icon("star")}月榜</button></div><form id="comic-search-form" class="comic-search-row"><label class="search-field">${icon("search")}<input name="keyword" type="search" placeholder="搜索标题、作者或 JM 号…" value="${escapeHtml(s.keyword)}" /></label><button class="button primary" type="submit">${icon("search")}搜索</button></form></section>
+          <section class="comic-filter-panel">${isRanking ? comicRankingControls() : ""}<form id="comic-search-form" class="comic-search-row"><label class="search-field">${icon("search")}<input name="keyword" type="search" placeholder="搜索标题、作者或 JM 号…" value="${escapeHtml(s.keyword)}" /></label><button class="button primary" type="submit">${icon("search")}搜索</button></form></section>
           ${s.error ? onlineErrorBanner(s.error, "reload-comic") : ""}
-          <div class="section-heading"><div><h2>${comicTitle()}</h2><p>第 ${s.page} 页${s.cached ? " · 本地永久缓存" : ""}${s.hasMore ? " · 还有更多" : ""}${s.fallbackNote ? ` · ${escapeHtml(s.fallbackNote)}` : ""}</p></div><div class="pagination"><button class="icon-button" data-action="comic-prev" ${s.page > 1 && !s.loading ? "" : "disabled"} aria-label="上一页">${icon("chevron-left")}</button><span>${s.page}</span><button class="icon-button" data-action="comic-next" ${s.hasMore && !s.loading ? "" : "disabled"} aria-label="下一页">${icon("chevron-right")}</button></div></div>${cards}
+          <div class="section-heading"><div><h2>${comicTitle()}</h2><p>${escapeHtml(subtitle)}</p></div>${headingRight}</div>${cards}
           <p class="comic-privacy-note">${icon("clock")}浏览、搜索、作品、章节与图片都会永久缓存；不会因启动或时间自动删除，只有手动刷新才会更新。</p>`;
       }
 
@@ -219,12 +256,19 @@
         try {
           const result = keyword
             ? await invoke("comic_search", { keyword, page, refresh })
-            : await invoke("comic_ranking", { kind: tab, page, refresh });
+            : await invoke("comic_ranking", { kind: tab, tab: s.rankTab, period: s.period, refresh });
           if (request !== s.request) return;
           s.items = result.items || [];
-          s.page = Number(result.page || page);
-          s.pageSize = Number(result.pageSize || s.pageSize);
-          s.hasMore = Boolean(result.hasMore);
+          if (keyword) {
+            s.page = Number(result.page || page);
+            s.pageSize = Number(result.pageSize || s.pageSize);
+            s.hasMore = Boolean(result.hasMore);
+          } else {
+            s.periods = result.periods || s.periods;
+            s.period = Number(result.period ?? s.period);
+            s.page = 1;
+            s.hasMore = false;
+          }
           s.cached = Boolean(result.cached);
           s.loaded = true;
         } catch (error) {
@@ -645,19 +689,11 @@
 
       function renderActions() {
         const refreshing = s.detailLoading || s.loading || s.readerLoading;
-        return `<button class="button" data-action="reload-comic" ${refreshing ? "disabled" : ""}>${icon("refresh")}<span>${s.reader ? "刷新章节" : s.detail ? "刷新作品" : "刷新"}</span></button><button class="button" data-action="comic-config" title="当前镜像：${escapeHtml(comicMirror())}">${icon("link")}<span>线路</span></button><button class="button" data-action="comic-checkin" ${s.checkinLoading || s.auth?.state !== "connected" ? "disabled" : ""}>${icon("check")}<span>${s.checkinLoading ? "签到中" : "签到"}</span></button><button class="button primary" data-action="comic-account">${icon("user")}<span>${s.auth?.user ? escapeHtml(comicUserName(s.auth)) : "登录 18comic"}</span></button>`;
+        return `<button class="button" data-action="reload-comic" ${refreshing ? "disabled" : ""}>${icon("refresh")}<span>${s.reader ? "刷新章节" : s.detail ? "刷新作品" : "刷新"}</span></button><button class="button" data-action="comic-config" title="当前镜像：${escapeHtml(comicMirror())}">${icon("link")}<span>线路</span></button>`;
       }
 
       async function loadInitialComic() {
         await loadComic(s.tab, s.keyword, 1, false);
-        // 服务端偶尔会返回空的周榜；自动回退到月榜，避免首屏看起来没有内容。
-        if (!s.keyword && s.tab === "week" && !s.error && s.items.length === 0) {
-          await loadComic("month", "", 1, false);
-          if (!s.error && s.items.length) {
-            s.fallbackNote = "本周榜单暂无数据，已自动显示月榜";
-            if (ctx.state.view === "comic" && !s.reader) render(false);
-          }
-        }
       }
 
       async function activate() {
@@ -713,7 +749,16 @@
           case "reload-comic": await refreshComic(); break;
           case "comic-tab": {
             const tab = element.dataset.tab === "month" ? "month" : "week";
+            s.period = 0;
+            s.periods = [];
+            if (tab !== "month" && s.rankTab === "hanman") s.rankTab = "manga";
             await loadComic(tab, "", 1, false);
+            break;
+          }
+          case "comic-rank-tab": {
+            s.rankTab = element.dataset.rankTab === "hanman" || element.dataset.rankTab === "another" ? element.dataset.rankTab : "manga";
+            if (s.rankTab === "hanman" && s.tab !== "month") s.rankTab = "manga";
+            await loadComic(s.tab, "", 1, false);
             break;
           }
           case "comic-prev": if (s.page > 1) await loadComic(s.tab, s.keyword, s.page - 1, false); break;
@@ -762,6 +807,14 @@
         return true;
       }
 
+      async function handleChange(target) {
+        if (target.id === "comic-period") {
+          s.period = Number(target.value) || 0;
+          await loadComic(s.tab, "", 1, false);
+          return true;
+        }
+        return false;
+      }
       async function handleSubmit(form) {
         if (form.id === "comic-search-form") {
           const keyword = String(new FormData(form).get("keyword") || "").trim();
@@ -789,13 +842,13 @@
         deactivate,
         handleAction,
         handleSubmit,
-        handleChange: () => false,
+        handleChange,
         modalHtml: (type) => type === "comic-config" ? comicConfigModal() : "",
         auth: {
           id: "comic",
           label: "18comic",
           icon: "book",
-          description: "周榜 / 月榜、站内搜索、账号登录与签到",
+          description: "每周必看 / 每月必看、站内搜索、账号登录与签到",
           capabilities: ["独立账号密码登录", "仅保存服务端会话", "漫画图片永久缓存"],
           refresh: loadComicAuth,
           accountHtml: comicAccountHtml,

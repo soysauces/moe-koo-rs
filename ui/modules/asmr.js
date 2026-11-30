@@ -3,7 +3,7 @@
     id: "asmr",
     views: ["asmr"],
     navItems: [{ view: "asmr", label: "ASMR", icon: "headphones", shortcut: "4" }],
-    actions: ["asmr-account", "asmr-logout", "reload-asmr", "asmr-prev", "asmr-next", "asmr-open-work", "asmr-back", "asmr-play-track"],
+    actions: ["asmr-account", "asmr-logout", "reload-asmr", "asmr-prev", "asmr-next", "asmr-open-work", "asmr-back", "asmr-play-file", "asmr-toggle-files", "asmr-open-dir", "asmr-open-folder", "asmr-preview-subtitle"],
     forms: ["asmr-search-form", "asmr-login-form"],
     changes: ["asmr-order", "asmr-sort", "asmr-subtitle-only", "asmr-auto-translate"],
     create(ctx) {
@@ -13,7 +13,7 @@
         loading: false, loaded: false, request: 0, error: null,
         detail: null, detailLoading: false, preparingTrack: null, detailRequest: 0,
         auth: null, authLoading: false, authRequest: null, loginLoading: false,
-        player: null, autoTranslate: true,
+        player: null, autoTranslate: localStorage.getItem("moe-koo-rs-asmr-translate") === "1", showAllFiles: true, currentPath: [],
       };
 function asmrUserName(auth) {
   return auth?.user?.nickname || auth?.user?.name || auth?.user?.username || "ASMR 用户";
@@ -81,16 +81,114 @@ function asmrDetailHtml() {
     <section class="asmr-detail-hero"><div class="asmr-detail-cover"><div class="asmr-cover-fallback">${icon("headphones")}</div>${asmrCoverUrl(work) ? `<img alt="" data-cover-url="${escapeHtml(asmrCoverUrl(work))}" />` : ""}</div><div class="asmr-detail-copy"><span class="asmr-kicker">ASMR WORK #${escapeHtml(asmrWorkId(work))}</span><h2>${escapeHtml(work.title || work.name || "未命名作品")}</h2><p class="asmr-original-title">${escapeHtml(work.titleEn || work.originalTitle || work.artist || work.author || "")}</p><div class="subject-facts"><span class="fact-chip">${icon("music")}${tracks.length} 条音轨</span>${work.hasSubtitle || work.subtitle ? `<span class="fact-chip">${icon("subtitles")}含字幕</span>` : ""}${work.nsfw ? '<span class="fact-chip">R18</span>' : ""}</div><p class="asmr-description">${escapeHtml(work.summary || work.description || "选择下方音轨开始缓存并播放。音频只保存在应用的数据目录。")}</p></div></section>
     ${s.detailLoading ? `<div class="online-error">${icon("download")}<span>正在缓存并准备音轨，较大的文件可能需要一些时间…</span></div>` : ""}
     ${asmrPlayerHtml()}
-    <section class="asmr-track-section"><div class="section-heading"><div><h2>音轨</h2><p>保持作品中的文件夹路径，以区分不同配音与音效版本。</p></div><span class="section-note">${tracks.length} TRACKS</span></div><div class="asmr-track-list">${tracks.length ? tracks.map((track, index) => asmrTrackRow(track, index)).join("") : '<div class="inline-empty">此作品暂无可播放音轨。</div>'}</div></section>`;
+    <section class="asmr-file-section"><div class="section-heading"><div><h2>文件</h2><p>按作品内的文件夹浏览音轨与字幕，和站点文件结构一致。</p></div><span class="section-note">${asmrAllFiles().length} FILES</span></div><div class="asmr-file-panel"><div class="asmr-file-toolbar">${asmrBreadcrumbHtml(work)}<button class="asmr-file-toggle" data-action="asmr-toggle-files"><span class="asmr-file-dots">•••</span>${s.showAllFiles ? "仅看音轨" : "查看全部文件"}</button></div>${asmrAllFiles().length ? asmrFileListHtml() : '<div class="inline-empty">此作品暂无可浏览的文件。</div>'}</div></section>`;
 }
 
-function asmrTrackRow(track, index) {
-  const path = asmrTrackPath(track);
-  const bytes = Number(track.size || track.bytes || 0);
-  const size = track.sizeMb ? sizeLabel(Number(track.sizeMb)) : bytes ? sizeLabel(bytes / 1048576) : "";
+function asmrBasename(path) {
+  return String(path || "").split("/").pop() || "";
+}
+
+function asmrPathSegments(path) {
+  return String(path || "").split("/").filter(Boolean);
+}
+
+function asmrFileDuration(seconds) {
+  const value = Number(seconds) || 0;
+  if (value < 60) return `${Math.round(value)}s`;
+  if (value < 3600) return `${Math.round(value / 60)}min`;
+  return `${(value / 3600).toFixed(1)}hr`;
+}
+
+function asmrAllFiles() {
+  return Array.isArray(s.detail?.files) && s.detail.files.length ? s.detail.files : asmrDetailTracks();
+}
+
+function asmrAllFolders() {
+  const explicit = Array.isArray(s.detail?.folders) ? s.detail.folders : [];
+  if (explicit.length) return explicit;
+  const derived = [];
+  for (const file of asmrAllFiles()) {
+    const segments = String(asmrTrackPath(file)).split("/");
+    segments.pop();
+    let path = "";
+    for (const segment of segments.filter(Boolean)) {
+      path = path ? `${path}/${segment}` : segment;
+      if (!derived.includes(path)) derived.push(path);
+    }
+  }
+  return derived;
+}
+
+function asmrCurrentDir() {
+  return (s.currentPath || []).join("/");
+}
+
+function asmrEntriesAt(dir) {
+  const prefix = dir ? `${dir}/` : "";
+  const folders = [];
+  const files = [];
+  for (const folderPath of asmrAllFolders()) {
+    if (!folderPath.startsWith(prefix)) continue;
+    const rest = folderPath.slice(prefix.length);
+    if (!rest || rest.includes("/")) continue;
+    folders.push({ name: rest, path: folderPath });
+  }
+  for (const file of asmrAllFiles()) {
+    const path = asmrTrackPath(file);
+    if (!path.startsWith(prefix)) continue;
+    const rest = path.slice(prefix.length);
+    if (!rest || rest.includes("/")) continue;
+    if (s.showAllFiles || file.kind !== "text") files.push(file);
+  }
+  for (const folder of folders) {
+    const items = asmrAllFiles().filter((file) => asmrTrackPath(file).startsWith(`${folder.path}/`));
+    folder.count = items.length;
+    folder.duration = items.reduce((sum, file) => sum + (Number(file.duration) || 0), 0);
+  }
+  return { folders, files };
+}
+
+function asmrFolderRow(folder) {
+  return `<button class="asmr-folder-row" data-action="asmr-open-folder" data-name="${escapeHtml(folder.name)}"><span class="asmr-file-icon folder">${icon("folder")}</span><span class="asmr-file-copy"><strong>${escapeHtml(folder.name)}</strong><small>${folder.count} 项目, ${asmrFileDuration(folder.duration)}</small></span><span class="asmr-folder-chevron closed">${icon("chevron-right")}</span></button>`;
+}
+
+function asmrPlayableIndex(path) {
+  return asmrDetailTracks().findIndex((track) => asmrTrackPath(track) === path);
+}
+
+function asmrFileRow(file) {
+  const path = asmrTrackPath(file);
+  const name = asmrBasename(path) || file.title || "文件";
+  if (file.kind === "text") {
+    const expanded = Boolean(s.subtitleOpen?.[path]);
+    return `<button class="asmr-file-row text ${expanded ? "expanded" : ""}" data-action="asmr-preview-subtitle" data-path="${escapeHtml(path)}" title="${escapeHtml(path)}"><span class="asmr-file-icon text">${icon("subtitles")}</span><span class="asmr-file-copy"><strong>${escapeHtml(name)}</strong><small>字幕文件 · ${expanded ? "点击收起" : "点击预览"}</small></span><span class="asmr-folder-chevron ${expanded ? "" : "closed"}">${icon("chevron-right")}</span></button>${expanded ? asmrSubtitlePreviewHtml(path) : ""}`;
+  }
+  const index = asmrPlayableIndex(path);
   const active = s.player?.trackPath === path;
-  const preparing = s.preparingTrack === index && s.detailLoading;
-  return `<button class="asmr-track ${active ? "active" : ""} ${preparing ? "preparing" : ""}" data-action="asmr-play-track" data-index="${index}" ${s.detailLoading ? "disabled" : ""}><span class="asmr-track-number">${String(index + 1).padStart(2, "0")}</span><span class="asmr-track-icon">${icon(preparing ? "refresh" : active ? "music" : "play")}</span><span class="asmr-track-copy"><strong>${escapeHtml(track.title || track.name || path)}</strong><small>${escapeHtml(preparing ? "正在缓存到本地…" : path)}</small></span><span class="asmr-track-meta">${asmrTrackSubtitle(track) ? `${icon("subtitles")}<span>字幕</span>` : ""}${size ? `<span>${escapeHtml(size)}</span>` : ""}</span></button>`;
+  const preparing = index >= 0 && s.preparingTrack === index && s.detailLoading;
+  const duration = Number(file.duration) || 0;
+  return `<button class="asmr-file-row ${active ? "active" : ""} ${preparing ? "preparing" : ""}" data-action="asmr-play-file" data-path="${escapeHtml(path)}" ${s.detailLoading || index < 0 ? "disabled" : ""} title="${escapeHtml(path)}"><span class="asmr-file-icon play">${icon(preparing ? "refresh" : active ? "music" : "play")}</span><span class="asmr-file-copy"><strong>${escapeHtml(name)}</strong><small>${preparing ? "正在缓存到本地…" : duration ? asmrTime(duration) : ""}</small></span>${active ? `<span class="asmr-file-badge">播放中</span>` : ""}</button>`;
+}
+
+function asmrSubtitlePreviewHtml(path) {
+  const preview = s.subtitlePreviews?.[path];
+  if (!preview || preview.loading) return `<div class="asmr-subtitle-preview"><span class="asmr-subtitle-loading">正在读取字幕文件…</span></div>`;
+  if (preview.error) return `<div class="asmr-subtitle-preview error">${escapeHtml(preview.error)}</div>`;
+  if (!preview.cues.length) return `<div class="asmr-subtitle-preview"><span class="asmr-subtitle-loading">字幕文件为空</span></div>`;
+  return `<div class="asmr-subtitle-preview">${preview.cues.slice(0, 600).map((cue) => `<div class="asmr-subtitle-cue"><span class="asmr-subtitle-time">${asmrTime(cue.start)}</span><span class="asmr-subtitle-text">${escapeHtml(cue.text)}</span></div>`).join("")}</div>`;
+}
+
+function asmrBreadcrumbHtml(work) {
+  const segments = s.currentPath || [];
+  const crumbs = segments.map((segment, index) => `<i>/</i><button class="asmr-crumb" data-action="asmr-open-dir" data-depth="${index + 1}">${escapeHtml(segment)}</button>`).join("");
+  return `<span class="asmr-file-crumbs"><button class="asmr-crumb" data-action="asmr-open-dir" data-depth="0">ROOT</button><i>/</i><button class="asmr-crumb" data-action="asmr-open-dir" data-depth="0">${escapeHtml(work.title || work.name || "ASMR")}</button>${crumbs}</span>`;
+}
+
+function asmrFileListHtml() {
+  const { folders, files } = asmrEntriesAt(asmrCurrentDir());
+  const rows = [...folders.map(asmrFolderRow), ...files.map(asmrFileRow)];
+  if (!rows.length) return `<div class="inline-empty">此目录没有可显示的文件。</div>`;
+  return `<div class="asmr-file-list">${rows.join("")}</div>`;
 }
 
 function asmrPlayerHtml() {
@@ -267,6 +365,9 @@ async function openAsmrWork(id, refresh = false) {
     const detail = await invoke("asmr_detail", { workId, refresh });
     if (request !== s.detailRequest) return;
     s.detail = detail;
+    s.currentPath = [];
+    s.subtitleOpen = {};
+    s.subtitlePreviews = {};
   } catch (error) {
     if (request !== s.detailRequest) return;
     toast(error, "error");
@@ -335,6 +436,8 @@ async function loadAsmrSubtitle(refresh = false) {
     const subtitle = await invoke("asmr_subtitle", { workId: asmrWorkId(s.detail?.work), trackPath: player.trackPath, refresh });
     if (s.player !== player) return;
     player.cues = subtitle.cues || [];
+    player.subtitle = { path: subtitle.path || player.trackPath, language: subtitle.language || null };
+    updateAsmrPlaybackDom();
     if (s.autoTranslate && player.cues.length) await translateAsmrSubtitle(refresh);
     else updateAsmrTranslationStatus();
   } catch (error) {
@@ -362,12 +465,19 @@ async function translateAsmrSubtitle(refresh = false) {
   }
 }
 
+function asmrSubtitleName(player) {
+  const path = String(player.subtitle?.path || "");
+  return path ? path.split("/").pop() : "";
+}
+
 function asmrTranslationStatus(player) {
   if (player.translation?.error) return player.translation.error;
   if (player.translation?.loading) return "正在翻译字幕…";
   if (player.translation?.done && player.translation.sourceLanguage === player.translation.targetLanguage) return "字幕已是简体中文 · 无需翻译";
   if (player.translation?.done) return "翻译完成 · 在线服务";
-  return player.cues.length ? "字幕已加载" : "此音轨没有匹配字幕";
+  if (!player.cues.length) return "此音轨没有匹配字幕";
+  const name = asmrSubtitleName(player);
+  return name ? `字幕已加载 · ${name}` : "字幕已加载";
 }
 
 function updateAsmrTranslationStatus() {
@@ -387,7 +497,7 @@ function asmrAccountHtml(status) {
 }
       function renderActions() {
         const refreshing = s.detail ? s.detailLoading : s.loading;
-        return `<button class="button" data-action="reload-asmr" ${refreshing ? "disabled" : ""}>${icon("refresh")}<span>${s.detail ? "刷新作品" : "刷新"}</span></button><button class="button primary" data-action="asmr-account">${icon("user")}<span>${s.auth?.user ? escapeHtml(asmrUserName(s.auth)) : "登录 ASMR"}</span></button>`;
+        return `<button class="button" data-action="reload-asmr" ${refreshing ? "disabled" : ""}>${icon("refresh")}<span>${s.detail ? "刷新作品" : "刷新"}</span></button>`;
       }
 
       async function activate() {
@@ -421,7 +531,47 @@ function asmrAccountHtml(status) {
           case "asmr-next": if (s.page * s.pageSize < s.total) await loadAsmr(s.page + 1); break;
           case "asmr-open-work": await openAsmrWork(element.dataset.id); break;
           case "asmr-back": s.detail = null; ++s.detailRequest; render(false); break;
-          case "asmr-play-track": await playAsmrTrack(Number(element.dataset.index)); break;
+          case "asmr-play-file": {
+            const index = asmrPlayableIndex(element.dataset.path || "");
+            if (index >= 0) await playAsmrTrack(index);
+            else toast("这个文件不是可播放的音轨", "error");
+            break;
+          }
+          case "asmr-toggle-files": s.showAllFiles = !s.showAllFiles; render(false); break;
+          case "asmr-open-dir": {
+            const depth = Math.max(0, Number(element.dataset.depth) || 0);
+            s.currentPath = (s.currentPath || []).slice(0, depth);
+            s.subtitleOpen = {};
+            render(false);
+            break;
+          }
+          case "asmr-open-folder": {
+            const name = element.dataset.name || "";
+            if (!name) break;
+            s.currentPath = [...(s.currentPath || []), name];
+            s.subtitleOpen = {};
+            render(false);
+            break;
+          }
+          case "asmr-preview-subtitle": {
+            const path = element.dataset.path || "";
+            s.subtitleOpen = s.subtitleOpen || {};
+            s.subtitlePreviews = s.subtitlePreviews || {};
+            const expand = !s.subtitleOpen[path];
+            s.subtitleOpen[path] = expand;
+            if (expand && !s.subtitlePreviews[path]) {
+              s.subtitlePreviews[path] = { loading: true, cues: [], error: null };
+              render(false);
+              try {
+                const result = await invoke("asmr_subtitle", { workId: asmrWorkId(s.detail?.work), trackPath: path, refresh: false });
+                s.subtitlePreviews[path] = { loading: false, cues: result.cues || [], error: null };
+              } catch (error) {
+                s.subtitlePreviews[path] = { loading: false, cues: [], error: String(error) };
+              }
+            }
+            render(false);
+            break;
+          }
           default: return false;
         }
         return true;
@@ -453,6 +603,7 @@ function asmrAccountHtml(status) {
         }
         if (target.id === "asmr-auto-translate") {
           s.autoTranslate = target.checked;
+          localStorage.setItem("moe-koo-rs-asmr-translate", s.autoTranslate ? "1" : "0");
           if (s.autoTranslate && s.player?.cues.length && !s.player.translation?.done) await translateAsmrSubtitle();
           updateAsmrPlaybackDom();
           return true;

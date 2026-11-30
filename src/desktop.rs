@@ -157,6 +157,7 @@ pub struct AsmrPlayback {
 pub struct AsmrSubtitle {
     pub cues: Vec<crate::subtitle::Cue>,
     pub language: Option<String>,
+    pub path: String,
 }
 
 fn err(error: impl std::fmt::Display) -> String {
@@ -849,6 +850,7 @@ pub async fn asmr_subtitle(
         Ok(AsmrSubtitle {
             cues: parsed.cues,
             language: parsed.language,
+            path: subtitle.track.path.clone(),
         })
     })
     .await
@@ -876,19 +878,22 @@ pub async fn asmr_translate(
 pub async fn comic_ranking(
     state: tauri::State<'_, Mutex<DesktopState>>,
     kind: String,
-    page: u32,
+    tab: String,
+    period: u32,
     refresh: bool,
-) -> CommandResult<comic::ComicList> {
+) -> CommandResult<comic::ComicRanking> {
     if !matches!(kind.as_str(), "week" | "month") {
         return Err("不支持的 18comic 榜单".to_string());
     }
-    if !(1..=2000).contains(&page) {
-        return Err("18comic 榜单页码无效".to_string());
+    if !matches!(tab.as_str(), "manga" | "hanman" | "another") {
+        return Err("不支持的 18comic 榜单分类".to_string());
     }
     let client = lock_state(&state)?.comic.clone();
-    tauri::async_runtime::spawn_blocking(move || client.ranking(&kind, page, refresh).map_err(err))
-        .await
-        .map_err(|error| format!("读取 18comic 榜单失败: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        client.ranking(&kind, &tab, period, refresh).map_err(err)
+    })
+    .await
+    .map_err(|error| format!("读取 18comic 榜单失败: {error}"))?
 }
 
 #[tauri::command]

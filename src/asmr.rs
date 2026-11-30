@@ -237,6 +237,12 @@ pub struct AsmrDetail {
     /// Only supported audio nodes, in API tree order.
     #[serde(default)]
     pub tracks: Vec<AsmrTrack>,
+    /// Every flattened audio/text node, used by the file browser.
+    #[serde(default)]
+    pub files: Vec<AsmrTrack>,
+    /// Every folder path from the API tree, including folders without audio or subtitles.
+    #[serde(default)]
+    pub folders: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -547,7 +553,14 @@ impl Client {
     pub fn detail(&self, work_id: &str) -> Result<AsmrDetail> {
         validate_work_id(work_id)?;
         if let Ok(Some(cached)) = self.read_detail(work_id) {
-            return Ok(cached.detail);
+            let mut detail = cached.detail;
+            if detail.files.is_empty() {
+                // Older caches stored only paired tracks; rebuild the file tree
+                // so the browser keeps working without a network refresh.
+                let folders = folder_paths_from_files(&cached.files);
+                detail = pair_subtitles(detail.work.clone(), &cached.files, &folders);
+            }
+            return Ok(detail);
         }
         self.refresh_detail(work_id)
     }
@@ -568,7 +581,8 @@ impl Client {
             true,
         )?;
         let files = flatten_nodes(&nodes)?;
-        let detail = pair_subtitles(work, &files);
+        let folders = folder_paths(&nodes)?;
+        let detail = pair_subtitles(work, &files, &folders);
         let cached = CachedDetail {
             detail: detail.clone(),
             files,
@@ -609,7 +623,7 @@ impl Client {
                     .ok_or_else(|| anyhow!("ASMR 字幕元数据不可用"))?
             }
         };
-        let detail = pair_subtitles(cached.detail.work.clone(), &cached.files);
+        let detail = pair_subtitles(cached.detail.work.clone(), &cached.files, &cached.detail.folders);
         let path = detail
             .tracks
             .iter()
@@ -900,6 +914,53 @@ fn flatten_nodes(nodes: &[TrackNode]) -> Result<Vec<AsmrTrack>> {
     Ok(files)
 }
 
+fn folder_paths(nodes: &[TrackNode]) -> Result<Vec<String>> {
+    let mut folders = Vec::new();
+    collect_folders(nodes, &[], &mut folders, 0)?;
+    Ok(folders)
+}
+
+fn folder_paths_from_files(files: &[AsmrTrack]) -> Vec<String> {
+    let mut folders = Vec::new();
+    for file in files {
+        let segments: Vec<&str> = file.path.split('/').collect();
+        let mut path = String::new();
+        for segment in segments.iter().take(segments.len().saturating_sub(1)) {
+            if segment.is_empty() {
+                continue;
+            }
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(segment);
+            if !folders.contains(&path) {
+                folders.push(path.clone());
+            }
+        }
+    }
+    folders
+}
+fn collect_folders(
+    nodes: &[TrackNode],
+    parents: &[String],
+    folders: &mut Vec<String>,
+    depth: usize,
+) -> Result<()> {
+    if depth > MAX_TREE_DEPTH {
+        bail!("ASMR 轨道树过大或存在循环嵌套");
+    }
+    for node in nodes {
+        if !node.kind.trim().eq_ignore_ascii_case("folder") {
+            continue;
+        }
+        let title = safe_path_segment(&node.title)?;
+        let mut path = parents.to_vec();
+        path.push(title);
+        folders.push(path.join("/"));
+        collect_folders(&node.children, &path, folders, depth + 1)?;
+    }
+    Ok(())
+}
 fn flatten_node(
     node: &TrackNode,
     parents: &[String],
@@ -977,7 +1038,7 @@ fn flatten_node(
     Ok(())
 }
 
-fn pair_subtitles(work: AsmrWork, files: &[AsmrTrack]) -> AsmrDetail {
+fn pair_subtitles(work: AsmrWork, files: &[AsmrTrack], folders: &[String]) -> AsmrDetail {
     let mut tracks: Vec<AsmrTrack> = files
         .iter()
         .filter(|file| file.kind == "audio")
@@ -1017,7 +1078,7 @@ fn pair_subtitles(work: AsmrWork, files: &[AsmrTrack]) -> AsmrDetail {
             audio.subtitle_path = Some(subtitle.path.clone());
         }
     }
-    AsmrDetail { work, tracks }
+    AsmrDetail { work, tracks, files: files.to_vec(), folders: folders.to_vec() }
 }
 
 fn pick_subtitle(mut subtitles: Vec<&AsmrTrack>) -> Option<&AsmrTrack> {
@@ -1351,7 +1412,7 @@ mod tests {
         let files = flatten_nodes(&nodes).unwrap();
         assert_eq!(files[0].path, "Disc 1/01 - Intro.mp3");
         assert_eq!(files[1].path, "Disc 1/字幕/01 - Intro.srt");
-        let detail = pair_subtitles(AsmrWork::default(), &files);
+        let detail = pair_subtitles(AsmrWork::default(), &files, &[]);
         assert_eq!(detail.tracks.len(), 3);
         assert_eq!(
             detail.tracks[0].subtitle_path.as_deref(),
@@ -1384,7 +1445,7 @@ mod tests {
                 ..AsmrTrack::default()
             },
         ];
-        let detail = pair_subtitles(AsmrWork::default(), &files);
+        let detail = pair_subtitles(AsmrWork::default(), &files, &[]);
         assert_eq!(detail.tracks[0].subtitle_path, None);
     }
 
@@ -1402,7 +1463,7 @@ mod tests {
                 ..AsmrTrack::default()
             },
         ];
-        let detail = pair_subtitles(AsmrWork::default(), &files);
+        let detail = pair_subtitles(AsmrWork::default(), &files, &[]);
         assert_eq!(
             detail.tracks[0].subtitle_path.as_deref(),
             Some("WAV/無SE/Track01.wav.vtt")
@@ -1639,6 +1700,7 @@ mod tests {
                 kind: "audio".into(),
                 ..AsmrTrack::default()
             }],
+            ..AsmrDetail::default()
         };
         client
             .write_detail(
@@ -1722,7 +1784,7 @@ mod tests {
             media_stream_url: Some(format!("{subtitle_base}/subtitle.srt")),
             ..AsmrTrack::default()
         };
-        let detail = pair_subtitles(AsmrWork::default(), &[audio.clone(), subtitle.clone()]);
+        let detail = pair_subtitles(AsmrWork::default(), &[audio.clone(), subtitle.clone()], &[]);
         client
             .write_detail(
                 "42",

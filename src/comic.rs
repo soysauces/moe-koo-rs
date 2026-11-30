@@ -175,6 +175,48 @@ pub struct ComicList {
     pub has_more: bool,
     pub cached: bool,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComicRankingPeriod {
+    pub value: u32,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub time: String,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComicRankingItem {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub cover_url: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub likes: u64,
+    #[serde(default)]
+    pub views: u64,
+    #[serde(default)]
+    pub comments: u64,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComicRanking {
+    pub kind: String,
+    pub tab: String,
+    pub period: u32,
+    #[serde(default)]
+    pub periods: Vec<ComicRankingPeriod>,
+    #[serde(default)]
+    pub items: Vec<ComicRankingItem>,
+    #[serde(default)]
+    pub cached: bool,
+}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -681,25 +723,44 @@ impl Client {
         )
     }
 
-    /// Weekly (`week`) or monthly (`month`) popularity ranking.
-    pub fn ranking(&self, kind: &str, page: u32, refresh: bool) -> Result<ComicList> {
-        let order = match kind {
-            "week" => "mv_w",
-            "month" => "mv_m",
-            other => bail!("不支持的 18comic 榜单: {other}"),
-        };
+    /// Weekly (`week`) or monthly (`month`) curated ranking pages.
+    ///
+    /// The curated "每周必看 / 每月必看" lists only exist as server rendered
+    /// HTML on the mirror, so this reads that page instead of the JSON API.
+    /// `period` 0 means the current issue.
+    pub fn ranking(&self, kind: &str, tab: &str, period: u32, refresh: bool) -> Result<ComicRanking> {
         ensure!(
-            (1..=2000).contains(&page),
-            "18comic 榜单页码无效"
+            matches!(kind, "week" | "month"),
+            "不支持的 18comic 榜单: {kind}"
         );
-        let query = [
-            ("page", page.to_string()),
-            ("order", String::new()),
-            ("c", "0".to_string()),
-            ("o", order.to_string()),
-        ];
-        let key = format!("ranking-{kind}-{page}");
-        self.load_list("/categories/filter", &query, page, &key, refresh)
+        ensure!(
+            matches!(tab, "manga" | "hanman" | "another"),
+            "不支持的 18comic 榜单分类: {tab}"
+        );
+        ensure!(kind == "month" || tab != "hanman", "每周必看没有韩漫分类");
+        ensure!(period <= 10_000, "18comic 榜单期数无效");
+
+        let cache_file = self.metadata_path(&format!("ranking-{kind}-{tab}-{period}"));
+        let mirror = self.mirror();
+        if !refresh {
+            if let Some(mut cached) = read_json::<ComicRanking>(&cache_file) {
+                if !cached.items.is_empty() {
+                    cached.cached = true;
+                    for item in &mut cached.items {
+                        item.cover_url = cover_url(&item.id, &mirror);
+                    }
+                    return Ok(cached);
+                }
+            }
+        }
+
+        let html = self.fetch_ranking_html(kind, tab, period)?;
+        let mut ranking = parse_ranking(&html, kind, tab, period, &mirror)?;
+        ranking.cached = false;
+        if !ranking.items.is_empty() {
+            write_json(&cache_file, &ranking)?;
+        }
+        Ok(ranking)
     }
 
     pub fn search(&self, keyword: &str, page: u32, refresh: bool) -> Result<ComicList> {
@@ -772,6 +833,72 @@ impl Client {
         Ok(list)
     }
 
+    fn fetch_ranking_html(&self, kind: &str, tab: &str, period: u32) -> Result<String> {
+        let path = format!("/{kind}/{period}?type={tab}");
+        let mut candidates = vec![self.mirror()];
+        for host in self.host_snapshot() {
+            if !candidates
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(&host))
+            {
+                candidates.push(host);
+            }
+        }
+        let mut errors = Vec::new();
+        for host in candidates {
+            let url = format!("https://{host}{path}");
+            let response = self
+                .http
+                .get(&url)
+                .timeout(API_TIMEOUT)
+                .headers(self.html_headers())
+                .send();
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    errors.push(format!("{host}: {error}"));
+                    continue;
+                }
+            };
+            let status = response.status();
+            if !status.is_success() {
+                errors.push(format!("{host}: HTTP {status}"));
+                continue;
+            }
+            let html = match response.text() {
+                Ok(html) => html,
+                Err(error) => {
+                    errors.push(format!("{host}: {error}"));
+                    continue;
+                }
+            };
+            if html.contains("Just a moment") {
+                errors.push(format!("{host}: 被 Cloudflare 拦截"));
+                continue;
+            }
+            if !html.contains("weekly-video-item") && !html.contains("week-time-item") {
+                errors.push(format!("{host}: 榜单页面结构异常"));
+                continue;
+            }
+            return Ok(html);
+        }
+        bail!("读取 18comic 榜单页面失败：{}", errors.join("；"))
+    }
+
+    fn html_headers(&self) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
+        headers.insert(
+            ACCEPT,
+            HeaderValue::from_static(
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            ),
+        );
+        if let Ok(referer) = HeaderValue::from_str(&format!("https://{}/", self.mirror())) {
+            headers.insert(REFERER, referer);
+        }
+        headers
+    }
     fn parse_list(&self, data: &Value, page: u32, mirror: &str) -> Result<ComicList> {
         let mut items: Vec<ComicItem> = data
             .get("content")
@@ -1447,6 +1574,180 @@ fn parse_list_item(value: &Value, mirror: &str) -> Option<ComicItem> {
     })
 }
 
+fn parse_ranking(
+    html: &str,
+    kind: &str,
+    tab: &str,
+    period: u32,
+    mirror: &str,
+) -> Result<ComicRanking> {
+    let periods = parse_ranking_periods(html, kind);
+    let current = if period == 0 {
+        periods.first().map(|entry| entry.value).unwrap_or(0)
+    } else {
+        period
+    };
+    let items = parse_ranking_items(html, mirror);
+    ensure!(!items.is_empty(), "18comic 榜单页面没有可读取的作品");
+    Ok(ComicRanking {
+        kind: kind.to_string(),
+        tab: tab.to_string(),
+        period: current,
+        periods,
+        items,
+        cached: false,
+    })
+}
+
+fn parse_ranking_periods(html: &str, kind: &str) -> Vec<ComicRankingPeriod> {
+    let marker = "class=\"week-time-item\"";
+    let target = format!("href=\"/{kind}/");
+    let mut periods = Vec::new();
+    let mut rest = html;
+    while let Some(index) = rest.find(marker) {
+        let block = &rest[index + marker.len()..];
+        let next = block.find(marker).unwrap_or(block.len());
+        let chunk = &block[..next];
+        rest = &block[next..];
+        let Some(href_at) = chunk.find(&target) else {
+            continue;
+        };
+        let tail = &chunk[href_at + target.len()..];
+        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+        let Ok(value) = digits.parse::<u32>() else {
+            continue;
+        };
+        if periods.iter().any(|entry: &ComicRankingPeriod| entry.value == value) {
+            continue;
+        }
+        let title = extract_between(chunk, "class=\"week-title\">", "</p>")
+            .map(|raw| clean_html_text(&raw))
+            .unwrap_or_default();
+        let time = extract_between(chunk, "class=\"week-time\">", "</p>")
+            .map(|raw| clean_html_text(&raw))
+            .unwrap_or_default();
+        periods.push(ComicRankingPeriod { value, title, time });
+        if periods.len() >= 600 {
+            break;
+        }
+    }
+    periods
+}
+
+fn parse_ranking_items(html: &str, mirror: &str) -> Vec<ComicRankingItem> {
+    const MARKER: &str = "list-col weekly-video-item";
+    let mut items = Vec::new();
+    let mut rest = html;
+    while let Some(index) = rest.find(MARKER) {
+        let block = &rest[index + MARKER.len()..];
+        let next = block.find(MARKER).unwrap_or(block.len());
+        let chunk = &block[..next];
+        rest = &block[next..];
+        if let Some(item) = parse_ranking_item(chunk, mirror) {
+            items.push(item);
+        }
+    }
+    items
+}
+
+fn parse_ranking_item(chunk: &str, mirror: &str) -> Option<ComicRankingItem> {
+    let id = extract_between(chunk, "href=\"/album/", "/")?
+        .trim()
+        .to_string();
+    if !valid_id(&id) {
+        return None;
+    }
+    let title = extract_between(chunk, "class=\"video-title\">", "</p>")
+        .map(|raw| clean_html_text(&raw))
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| "未命名作品".to_string());
+    let author = extract_between(chunk, "作者:", "</p>")
+        .and_then(|segment| extract_between(&segment, ">", "</a>"))
+        .map(|raw| clean_html_text(&raw))
+        .unwrap_or_default();
+    let likes = extract_number_after_tag(chunk, &format!("id=\"albim_likes_{id}\""))
+        .unwrap_or(0);
+    let views = extract_number_in_span(chunk, "fa-eye").unwrap_or(0);
+    let comments = extract_number_in_span(chunk, "fa-comment-dots").unwrap_or(0);
+    Some(ComicRankingItem {
+        cover_url: cover_url(&id, mirror),
+        tags: extract_ranking_tags(chunk),
+        id,
+        title,
+        author,
+        likes,
+        views,
+        comments,
+    })
+}
+
+fn extract_ranking_tags(chunk: &str) -> Vec<String> {
+    let Some(start) = chunk.find("title-truncate tags") else {
+        return Vec::new();
+    };
+    let section = &chunk[start..];
+    let end = section.find("</div>").unwrap_or(section.len());
+    let section = &section[..end];
+    let marker = "class=\"label-category\">";
+    let mut tags = Vec::new();
+    let mut rest = section;
+    while let Some(index) = rest.find(marker) {
+        let after = &rest[index + marker.len()..];
+        let Some(stop) = after.find("</a>") else {
+            break;
+        };
+        let tag = clean_html_text(&after[..stop]);
+        if !tag.is_empty() && !tags.contains(&tag) {
+            tags.push(tag);
+        }
+        rest = &after[stop..];
+        if tags.len() >= 8 {
+            break;
+        }
+    }
+    tags
+}
+
+fn extract_between(haystack: &str, start: &str, end: &str) -> Option<String> {
+    let index = haystack.find(start)?;
+    let rest = &haystack[index + start.len()..];
+    let stop = rest.find(end)?;
+    Some(rest[..stop].to_string())
+}
+
+fn extract_number_after_tag(haystack: &str, marker: &str) -> Option<u64> {
+    let index = haystack.find(marker)?;
+    let rest = &haystack[index + marker.len()..];
+    let gt = rest.find('>')? + 1;
+    parse_leading_number(&rest[gt..])
+}
+
+fn extract_number_in_span(haystack: &str, marker: &str) -> Option<u64> {
+    let index = haystack.find(marker)?;
+    let rest = &haystack[index + marker.len()..];
+    let span = rest.find("<span")?;
+    let after = &rest[span..];
+    let gt = after.find('>')? + 1;
+    parse_leading_number(&after[gt..])
+}
+
+fn parse_leading_number(text: &str) -> Option<u64> {
+    let digits: String = text
+        .trim_start()
+        .chars()
+        .take_while(|character| character.is_ascii_digit() || *character == ',')
+        .collect();
+    let digits = digits.replace(',', "");
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn clean_html_text(raw: &str) -> String {
+    let decoded = decode_entities(raw);
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 #[derive(Default)]
 struct ParsedAlbum {
     album: ComicAlbum,
@@ -2137,6 +2438,7 @@ mod tests {
     use aes::cipher::BlockCipherEncrypt;
 
     use super::*;
+
 
     fn hex_bytes(value: &str) -> Vec<u8> {
         value
