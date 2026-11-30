@@ -301,6 +301,10 @@ impl Client {
         if let Some(proxy) = proxy.filter(|value| !value.trim().is_empty()) {
             builder = builder
                 .proxy(reqwest::Proxy::all(proxy.trim()).map_err(|_| anyhow!("18comic 代理地址无效"))?);
+        } else {
+            // 系统代理可能把部分镜像节点转到会返回空章节数据的线路；
+            // 节点访问默认走直连，需要代理时使用 --proxy 显式指定。
+            builder = builder.no_proxy();
         }
 
         let stored: StoredConfig = read_json(&cache_root.join("config.json")).unwrap_or_default();
