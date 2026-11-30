@@ -21,7 +21,7 @@
       };
       const s = {
         tab: "week", keyword: "", items: [], page: 1, pageSize: 80, hasMore: false,
-        loading: false, loaded: false, request: 0, error: null, cached: false,
+        loading: false, loaded: false, request: 0, error: null, cached: false, fallbackNote: null,
         detail: null, detailLoading: false, detailRequest: 0,
         reader: null, readerLoading: false, readerRequest: 0, readerObserver: null,
         auth: null, authLoading: false, authRequest: null, loginLoading: false,
@@ -156,7 +156,7 @@
         return `${comicHeroHtml()}
           <section class="comic-filter-panel"><div class="comic-tabs" role="tablist"><button class="comic-tab ${!s.keyword && s.tab === "week" ? "active" : ""}" data-action="comic-tab" data-tab="week">${icon("calendar")}周榜</button><button class="comic-tab ${!s.keyword && s.tab === "month" ? "active" : ""}" data-action="comic-tab" data-tab="month">${icon("star")}月榜</button></div><form id="comic-search-form" class="comic-search-row"><label class="search-field">${icon("search")}<input name="keyword" type="search" placeholder="搜索标题、作者或 JM 号…" value="${escapeHtml(s.keyword)}" /></label><button class="button primary" type="submit">${icon("search")}搜索</button></form></section>
           ${s.error ? onlineErrorBanner(s.error, "reload-comic") : ""}
-          <div class="section-heading"><div><h2>${comicTitle()}</h2><p>第 ${s.page} 页${s.cached ? " · 本地永久缓存" : ""}${s.hasMore ? " · 还有更多" : ""}</p></div><div class="pagination"><button class="icon-button" data-action="comic-prev" ${s.page > 1 && !s.loading ? "" : "disabled"} aria-label="上一页">${icon("chevron-left")}</button><span>${s.page}</span><button class="icon-button" data-action="comic-next" ${s.hasMore && !s.loading ? "" : "disabled"} aria-label="下一页">${icon("chevron-right")}</button></div></div>${cards}
+          <div class="section-heading"><div><h2>${comicTitle()}</h2><p>第 ${s.page} 页${s.cached ? " · 本地永久缓存" : ""}${s.hasMore ? " · 还有更多" : ""}${s.fallbackNote ? ` · ${escapeHtml(s.fallbackNote)}` : ""}</p></div><div class="pagination"><button class="icon-button" data-action="comic-prev" ${s.page > 1 && !s.loading ? "" : "disabled"} aria-label="上一页">${icon("chevron-left")}</button><span>${s.page}</span><button class="icon-button" data-action="comic-next" ${s.hasMore && !s.loading ? "" : "disabled"} aria-label="下一页">${icon("chevron-right")}</button></div></div>${cards}
           <p class="comic-privacy-note">${icon("clock")}浏览、搜索、作品、章节与图片都会永久缓存；不会因启动或时间自动删除，只有手动刷新才会更新。</p>`;
       }
 
@@ -201,6 +201,7 @@
         s.page = page;
         s.loading = true;
         s.error = null;
+        s.fallbackNote = null;
         if (ctx.state.view === "comic") render(false);
         try {
           const result = keyword
@@ -455,10 +456,22 @@
         return `<button class="button" data-action="reload-comic" ${refreshing ? "disabled" : ""}>${icon("refresh")}<span>${s.reader ? "刷新章节" : s.detail ? "刷新作品" : "刷新"}</span></button><button class="button" data-action="comic-config" title="当前镜像：${escapeHtml(comicMirror())}">${icon("link")}<span>线路</span></button><button class="button" data-action="comic-checkin" ${s.checkinLoading || s.auth?.state !== "connected" ? "disabled" : ""}>${icon("check")}<span>${s.checkinLoading ? "签到中" : "签到"}</span></button><button class="button primary" data-action="comic-account">${icon("user")}<span>${s.auth?.user ? escapeHtml(comicUserName(s.auth)) : "登录 18comic"}</span></button>`;
       }
 
+      async function loadInitialComic() {
+        await loadComic(s.tab, s.keyword, 1, false);
+        // 服务端偶尔会返回空的周榜；自动回退到月榜，避免首屏看起来没有内容。
+        if (!s.keyword && s.tab === "week" && !s.error && s.items.length === 0) {
+          await loadComic("month", "", 1, false);
+          if (!s.error && s.items.length) {
+            s.fallbackNote = "本周榜单暂无数据，已自动显示月榜";
+            if (ctx.state.view === "comic") render(false);
+          }
+        }
+      }
+
       async function activate() {
         const authTask = s.auth ? null : loadComicAuth();
         const configTask = loadComicConfig();
-        if (!s.detail && !s.loaded && !s.loading) await loadComic(s.tab, s.keyword, 1, false);
+        if (!s.detail && !s.loaded && !s.loading) await loadInitialComic();
         await Promise.all([authTask, configTask].filter(Boolean));
       }
 

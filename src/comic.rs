@@ -734,18 +734,25 @@ impl Client {
         let mirror = self.mirror();
         if !refresh {
             if let Some(mut cached) = read_json::<ComicList>(&cache_file) {
-                for item in &mut cached.items {
-                    item.cover_url = cover_url(&item.id, &mirror);
+                if cached.items.is_empty() {
+                    // 服务端偶尔会返回空榜单；不要让它变成永久空缓存。
+                    let _ = fs::remove_file(&cache_file);
+                } else {
+                    for item in &mut cached.items {
+                        item.cover_url = cover_url(&item.id, &mirror);
+                    }
+                    cached.cached = true;
+                    return Ok(cached);
                 }
-                cached.cached = true;
-                return Ok(cached);
             }
         }
 
         let data = self.api_json(path, query, false, API_TIMEOUT)?;
         let mut list = self.parse_list(&data, page, &mirror)?;
         list.cached = false;
-        write_json(&cache_file, &list)?;
+        if !list.items.is_empty() {
+            write_json(&cache_file, &list)?;
+        }
         Ok(list)
     }
 
