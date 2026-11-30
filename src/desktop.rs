@@ -1180,13 +1180,20 @@ pub async fn cover(
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("封面地址必须使用 HTTP 或 HTTPS".to_string());
     }
-    let (db_path, client, comic) = {
+    let (db_path, client, comic, media_server) = {
         let state = lock_state(&state)?;
-        (state.db_path.clone(), state.covers.clone(), state.comic.clone())
+        (
+            state.db_path.clone(),
+            state.covers.clone(),
+            state.comic.clone(),
+            state.media_server.clone(),
+        )
     };
     tauri::async_runtime::spawn_blocking(move || {
         if comic::is_cover_url(&url) {
-            return comic.cover_data_url(&url);
+            let path = comic.cover_file(&url)?;
+            let token = media_server.register(&path).map_err(err)?;
+            return Ok(media_server.url(&token));
         }
         let cache_dir = db_path
             .parent()

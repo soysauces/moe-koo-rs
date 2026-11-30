@@ -39,6 +39,8 @@ const SERVER_LIST_URLS: [&str; 3] = [
 const PAGE_SIZE: u32 = 80;
 /// Extensions the page cache can contain. `page_path` checks them in order.
 const PAGE_EXTENSIONS: [&str; 6] = ["jpg", "gif", "webp", "png", "avif", "jpeg"];
+/// Extensions the cover cache can contain.
+const COVER_EXTENSIONS: [&str; 5] = ["jpg", "webp", "png", "gif", "avif"];
 /// Parallelism used when prefetching a whole chapter.
 const CACHE_WORKERS: usize = 4;
 /// Albums below this chapter id are served without strip scrambling.
@@ -53,8 +55,13 @@ pub const DEFAULT_MIRRORS: [&str; 4] = [
 ];
 const USER_AGENT_VALUE: &str = "Mozilla/5.0 (Linux; Android 9; V1938CT Build/PQ3A.190705.11211812; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Safari/537.36";
 const API_TIMEOUT: Duration = Duration::from_secs(35);
+/// Per-host budget inside `api_request`; keeps one dead node from eating the
+/// whole overall timeout.
+const API_HOST_TIMEOUT: Duration = Duration::from_secs(12);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(12);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Per-CDN-candidate budget; a dead host is skipped quickly.
+const IMAGE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// API nodes published by the app. The first working host is kept in front.
 const DEFAULT_API_HOSTS: [&str; 6] = [
@@ -1023,31 +1030,46 @@ impl Client {
         cached_page_path(&self.cache_root.join("media").join(chapter_id), index)
     }
 
-    pub fn cover_data_url(&self, url: &str) -> Result<String, String> {
+    /// Downloads a cover into the permanent cache and returns its path. The
+    /// desktop layer serves it through the local media server so the WebView
+    /// does not have to carry dozens of base64 data URLs.
+    pub fn cover_file(&self, url: &str) -> Result<PathBuf, String> {
         let parsed = Url::parse(url).map_err(|_| "18comic 封面地址无效".to_string())?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err("18comic 封面地址必须使用 HTTP 或 HTTPS".to_string());
         }
 
-        let cache_file = self
-            .cache_root
-            .join("covers")
-            .join(format!("{}.img", md5_hex(url.as_bytes())));
-        let bytes = if cache_file.exists() {
-            fs::read(&cache_file).map_err(|error| format!("读取 18comic 封面缓存失败: {error}"))?
-        } else {
-            let bytes = self
-                .download_image(url)
-                .map_err(|error| error.to_string())?;
-            let _ = fs::write(&cache_file, &bytes);
-            bytes
-        };
+        let directory = self.cache_root.join("covers");
+        fs::create_dir_all(&directory).map_err(|error| format!("无法创建 18comic 封面缓存目录: {error}"))?;
+        let hash = md5_hex(url.as_bytes());
+        for extension in COVER_EXTENSIONS {
+            let path = directory.join(format!("{hash}.{extension}"));
+            if path.exists() {
+                return Ok(path);
+            }
+        }
 
-        Ok(format!(
-            "data:{};base64,{}",
-            image_mime(&bytes),
-            BASE64.encode(bytes)
-        ))
+        // Older builds stored covers as `<hash>.img`; migrate the extension so
+        // the media server can report the right content type.
+        let legacy = directory.join(format!("{hash}.img"));
+        if legacy.exists() {
+            let bytes = fs::read(&legacy).map_err(|error| format!("读取 18comic 封面缓存失败: {error}"))?;
+            if let Some(extension) = source_extension(&bytes) {
+                let path = directory.join(format!("{hash}.{extension}"));
+                if fs::rename(&legacy, &path).is_ok() {
+                    return Ok(path);
+                }
+            }
+            return Ok(legacy);
+        }
+
+        let bytes = self
+            .download_image(url)
+            .map_err(|error| error.to_string())?;
+        let extension = source_extension(&bytes).unwrap_or("jpg");
+        let path = directory.join(format!("{hash}.{extension}"));
+        write_atomic(&path, &bytes).map_err(|error| error.to_string())?;
+        Ok(path)
     }
 
     fn download_image(&self, url: &str) -> Result<Vec<u8>> {
@@ -1066,7 +1088,7 @@ impl Client {
             let response = self
                 .http
                 .get(&candidate)
-                .timeout(IMAGE_TIMEOUT)
+                .timeout(IMAGE_TIMEOUT.min(IMAGE_ATTEMPT_TIMEOUT))
                 .headers(self.image_headers())
                 .send();
             match response {
@@ -1253,7 +1275,7 @@ impl Client {
                 ApiMethod::Get => self.http.get(url),
                 ApiMethod::Post => self.http.post(url),
             };
-            request = request.timeout(timeout).headers(headers);
+            request = request.timeout(timeout.min(API_HOST_TIMEOUT)).headers(headers);
             if let Some(form) = form {
                 request = request
                     .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -1741,17 +1763,6 @@ fn source_extension(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn image_mime(bytes: &[u8]) -> &'static str {
-    match image::guess_format(bytes) {
-        Ok(ImageFormat::Jpeg) => "image/jpeg",
-        Ok(ImageFormat::Png) => "image/png",
-        Ok(ImageFormat::Gif) => "image/gif",
-        Ok(ImageFormat::WebP) => "image/webp",
-        Ok(ImageFormat::Avif) => "image/avif",
-        _ => "image/jpeg",
-    }
-}
-
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
@@ -2194,6 +2205,33 @@ mod tests {
             assert!((2..=16).contains(&rows));
             assert_eq!(rows % 2, 0);
         }
+    }
+
+    #[test]
+    fn source_extension_recognizes_common_formats() {
+        assert_eq!(source_extension(b"\xff\xd8\xff\xe0\x00\x10JFIF"), Some("jpg"));
+        assert_eq!(source_extension(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), Some("png"));
+        assert_eq!(
+            source_extension(b"RIFF\x00\x00\x00\x00WEBPVP8 "),
+            Some("webp")
+        );
+        assert_eq!(source_extension(b"GIF89a"), Some("gif"));
+        assert_eq!(source_extension(b"not an image"), None);
+    }
+
+    #[test]
+    fn cached_page_path_finds_any_supported_extension() {
+        let dir = std::env::temp_dir().join(format!(
+            "moe-koo-comic-page-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("00001.webp"), b"x").unwrap();
+        let path = cached_page_path(&dir, 0).unwrap();
+        assert_eq!(path.extension().and_then(|extension| extension.to_str()), Some("webp"));
+        assert!(cached_page_path(&dir, 1).is_none());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

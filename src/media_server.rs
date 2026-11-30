@@ -30,6 +30,7 @@ struct ServerState {
     root: PathBuf,
     port: u16,
     registry: Mutex<HashMap<String, PathBuf>>,
+    by_path: Mutex<HashMap<PathBuf, String>>,
 }
 
 struct Request {
@@ -68,6 +69,7 @@ impl MediaServer {
             root,
             port: local_addr.port(),
             registry: Mutex::new(HashMap::new()),
+            by_path: Mutex::new(HashMap::new()),
         });
         let shutdown = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
@@ -128,11 +130,23 @@ impl MediaServer {
             "媒体文件位于缓存目录之外"
         );
 
+        // Reuse the token for a path that is already registered so long
+        // reading sessions do not grow the registry without bound.
+        if let Ok(by_path) = self.state.by_path() {
+            if let Some(token) = by_path.get(&canonical) {
+                return Ok(token.clone());
+            }
+        }
+
         loop {
             let token = random_token()?;
             let mut registry = self.state.registry()?;
             if !registry.contains_key(&token) {
-                registry.insert(token.clone(), canonical);
+                registry.insert(token.clone(), canonical.clone());
+                drop(registry);
+                if let Ok(mut by_path) = self.state.by_path() {
+                    by_path.insert(canonical, token.clone());
+                }
                 return Ok(token);
             }
         }
@@ -274,6 +288,12 @@ impl ServerState {
         self.registry
             .lock()
             .map_err(|_| anyhow::anyhow!("媒体注册表锁已损坏"))
+    }
+
+    fn by_path(&self) -> Result<MutexGuard<'_, HashMap<PathBuf, String>>> {
+        self.by_path
+            .lock()
+            .map_err(|_| anyhow::anyhow!("媒体路径索引锁已损坏"))
     }
 }
 
@@ -695,23 +715,28 @@ mod tests {
     }
 
     #[test]
-    fn tokens_are_opaque_and_unique() {
+    fn tokens_are_opaque_and_reused_per_path() {
         let (_temp, server, audio) = setup();
-        let mut tokens = std::collections::HashSet::new();
+        let token = server.register(&audio).unwrap();
+        assert_eq!(token.len(), 43);
+        assert!(
+            token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        );
+        assert!(!token.contains("sample"));
+
+        // Re-registering the same file must not grow the registry.
         for _ in 0..64 {
-            let token = server.register(&audio).unwrap();
-            assert_eq!(token.len(), 43);
-            assert!(
-                token
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-            );
-            assert!(!token.contains("sample"));
-            assert!(tokens.insert(token));
+            assert_eq!(server.register(&audio).unwrap(), token);
         }
-        let token = tokens.iter().next().unwrap();
+
+        let other = audio.with_file_name("other.mp3");
+        fs::write(&other, b"other").unwrap();
+        assert_ne!(server.register(&other).unwrap(), token);
+
         assert_eq!(
-            server.url(token),
+            server.url(&token),
             format!("http://{}/media/{token}", authority(&server))
         );
     }
