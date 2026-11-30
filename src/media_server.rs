@@ -27,7 +27,7 @@ pub struct MediaServer {
 }
 
 struct ServerState {
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     port: u16,
     registry: Mutex<HashMap<String, PathBuf>>,
     by_path: Mutex<HashMap<PathBuf, String>>,
@@ -54,9 +54,27 @@ struct ByteRange {
 }
 
 impl MediaServer {
+    #[cfg(test)]
     pub fn start(root: &Path) -> Result<Self> {
-        let root = fs::canonicalize(root).context("无法解析媒体目录")?;
-        ensure!(root.is_dir(), "媒体根路径不是目录");
+        Self::start_with_roots(&[root.to_path_buf()])
+    }
+
+    /// Starts the server with several allowed cache roots. Only files inside
+    /// one of these trees can be registered, keeping the database and other
+    /// app data out of reach even if a token leaks.
+    pub fn start_with_roots(roots: &[PathBuf]) -> Result<Self> {
+        ensure!(!roots.is_empty(), "媒体根路径不能为空");
+        let mut canonical_roots = Vec::with_capacity(roots.len());
+        for root in roots {
+            let canonical = fs::canonicalize(root)
+                .with_context(|| format!("无法解析媒体目录: {}", root.display()))?;
+            ensure!(
+                canonical.is_dir(),
+                "媒体根路径不是目录: {}",
+                canonical.display()
+            );
+            canonical_roots.push(canonical);
+        }
 
         let listener =
             TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("无法绑定本地媒体服务器")?;
@@ -66,7 +84,7 @@ impl MediaServer {
             .context("无法设置非阻塞监听")?;
 
         let state = Arc::new(ServerState {
-            root,
+            roots: canonical_roots,
             port: local_addr.port(),
             registry: Mutex::new(HashMap::new()),
             by_path: Mutex::new(HashMap::new()),
@@ -126,8 +144,11 @@ impl MediaServer {
         let canonical = fs::canonicalize(path).context("无法解析媒体文件")?;
         ensure!(canonical.is_file(), "注册路径不是文件");
         ensure!(
-            canonical.starts_with(&self.state.root),
-            "媒体文件位于缓存目录之外"
+            self.state
+                .roots
+                .iter()
+                .any(|root| canonical.starts_with(root)),
+            "媒体文件位于允许的缓存目录之外"
         );
 
         // Reuse the token for a path that is already registered so long
@@ -712,6 +733,26 @@ mod tests {
             .parse()
             .unwrap();
         (status, head.to_owned(), body.to_owned())
+    }
+
+    #[test]
+    fn multiple_roots_allow_each_tree_and_reject_outside_files() {
+        let temp = TestDir::new();
+        let first = temp.0.join("first");
+        let second = temp.0.join("second");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let first_file = first.join("first.mp3");
+        let second_file = second.join("second.mp3");
+        let outside = temp.0.join("outside.mp3");
+        fs::write(&first_file, b"first").unwrap();
+        fs::write(&second_file, b"second").unwrap();
+        fs::write(&outside, b"outside").unwrap();
+
+        let server = MediaServer::start_with_roots(&[first, second]).unwrap();
+        assert!(server.register(&first_file).is_ok());
+        assert!(server.register(&second_file).is_ok());
+        assert!(server.register(&outside).is_err());
     }
 
     #[test]

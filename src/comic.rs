@@ -1638,8 +1638,7 @@ pub fn is_cover_url(url: &str) -> bool {
         return false;
     };
     let host = parsed.host_str().unwrap_or_default();
-    parsed.path().contains("/media/albums/")
-        && (host.contains("comic") || host.starts_with("cdn-msp"))
+    parsed.path().contains("/media/albums/") && host.starts_with("cdn-msp")
 }
 
 fn normalize_image_url(raw: &str, mirror: &str) -> String {
@@ -2326,6 +2325,12 @@ mod tests {
             "https://cdn-msp.jmcomic-zzz.one/media/albums/413446_3x4.jpg"
         ));
         assert!(!is_cover_url("https://lain.bgm.tv/pic/cover.jpg"));
+        assert!(!is_cover_url(
+            "https://18comic.ink/media/albums/413446_3x4.jpg"
+        ));
+        assert!(!is_cover_url(
+            "https://evilcomic.example/media/albums/413446_3x4.jpg"
+        ));
     }
 
     #[test]

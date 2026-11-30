@@ -1269,7 +1269,11 @@ pub fn run(
         Ok(None) => None,
         Err(error) => Some(error.to_string()),
     };
-    let media_server = Arc::new(MediaServer::start(&data_dir)?);
+    let media_server = Arc::new(MediaServer::start_with_roots(&[
+        asmr.cache_dir().join("media"),
+        data_dir.join("comic").join("media"),
+        data_dir.join("comic").join("covers"),
+    ])?);
     let (asmr_token, asmr_auth_error) = match auth::load_asmr_token() {
         Ok(token) => (token, None),
         Err(error) => (None, Some(error.to_string())),

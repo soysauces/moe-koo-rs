@@ -29,6 +29,9 @@
         checkinLoading: false,
         config: { ...defaultConfig },
       };
+      let pageQueue = [];
+      let pageActive = 0;
+      const PAGE_CONCURRENCY = 4;
 
       function comicUserName(auth) {
         return auth?.user?.nickname || auth?.user?.username || auth?.user?.name || "18comic 用户";
@@ -324,6 +327,28 @@
         }
       }
 
+      function pumpComicPages() {
+        while (pageActive < PAGE_CONCURRENCY && pageQueue.length) {
+          const image = pageQueue.shift();
+          if (!image.isConnected) continue;
+          pageActive += 1;
+          loadComicPage(image).catch(() => {}).finally(() => {
+            pageActive -= 1;
+            pumpComicPages();
+          });
+        }
+      }
+
+      function enqueueComicPage(image) {
+        if (!image) return;
+        pageQueue.push(image);
+        pumpComicPages();
+      }
+
+      function clearComicPageQueue() {
+        pageQueue = [];
+      }
+
       function mountComicReader() {
         if (s.readerObserver) {
           s.readerObserver.disconnect();
@@ -332,14 +357,14 @@
         const images = $$("img[data-comic-page]");
         if (!images.length) return;
         if (!("IntersectionObserver" in window)) {
-          images.forEach(loadComicPage);
+          images.forEach(enqueueComicPage);
           return;
         }
         s.readerObserver = new IntersectionObserver((entries) => {
           entries.forEach((entry) => {
             if (!entry.isIntersecting) return;
             s.readerObserver?.unobserve(entry.target);
-            loadComicPage(entry.target);
+            enqueueComicPage(entry.target);
           });
         }, { rootMargin: "900px" });
         images.forEach((image) => s.readerObserver.observe(image));
@@ -514,6 +539,7 @@
       }
 
       function deactivate() {
+        clearComicPageQueue();
         if (s.readerObserver) {
           s.readerObserver.disconnect();
           s.readerObserver = null;
@@ -524,6 +550,7 @@
         s.reader = null;
         ++s.readerRequest;
         s.readerLoading = false;
+        clearComicPageQueue();
         if (s.readerObserver) {
           s.readerObserver.disconnect();
           s.readerObserver = null;
@@ -573,7 +600,7 @@
             const image = $(`img[data-comic-page="${index}"][data-chapter-id="${CSS.escape(chapterId)}"]`);
             if (image) {
               image.dataset.loading = "false";
-              await loadComicPage(image);
+              enqueueComicPage(image);
             }
             break;
           }
