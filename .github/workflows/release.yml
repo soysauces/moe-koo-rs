@@ -153,6 +153,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
@@ -166,12 +167,14 @@ jobs:
           printf '即将上传 %d 个文件：\n' "${#files[@]}"
           printf '  %s\n' "${files[@]}"
 
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
+          # 这个 job 没有 checkout，必须显式指定仓库，否则 gh 找不到 remote
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release create "$TAG" \
+              --repo "$REPO" \
               --draft \
               --title "MoeKoo RS $TAG" \
               --generate-notes \
               --target "$GITHUB_SHA"
           fi
 
-          gh release upload "$TAG" "${files[@]}" --clobber
+          gh release upload "$TAG" "${files[@]}" --repo "$REPO" --clobber
