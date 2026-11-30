@@ -1,0 +1,173 @@
+name: Release
+
+# 触发方式：
+#   1. push 形如 v0.1.0 的 tag  -> 三平台打包并创建 draft Release（附件 = 安装包）
+#   2. 手动 Run workflow        -> 只打包，产物保留 3 天，可从运行页下载
+#
+# 说明：
+#   * 版本号来自 tauri.conf.json / Cargo.toml，tag 只用来命名 Release，请保持一致。
+#   * 公开仓库使用标准 GitHub 托管 runner 不计费；私有仓库会消耗额度
+#     （Linux 1x / Windows 2x / macOS 10x），建议私有仓库先手动触发验证。
+#   * 未配置签名：macOS 产物未公证（Gatekeeper 会拦），Windows 产物未签名（会触发 SmartScreen）。
+#     需要正式分发时再补这些 secrets 与环境变量：
+#       APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD / APPLE_SIGNING_IDENTITY
+#       APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID
+#       TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD（启用 updater 时）
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux
+            os: ubuntu-22.04
+            args: ''
+            artifact: bundles-linux
+          - label: Windows
+            os: windows-latest
+            args: ''
+            artifact: bundles-windows
+          - label: macOS-universal
+            os: macos-latest
+            args: '--target universal-apple-darwin'
+            artifact: bundles-macos
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # 防止 tag 与 tauri.conf.json 版本不一致，导致安装包版本和 Release 标题对不上
+      - name: Verify tag matches app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' tauri.conf.json | head -n1)"
+          echo "tag=$tag tauri.conf.json=$version"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag v$tag 与 tauri.conf.json 的版本 $version 不一致"
+            exit 1
+          fi
+
+      # Tauri 2 在 Ubuntu 上的依赖；libdbus-1-dev 供 tao 的 dbus 后端，
+      # libfuse2 供 AppImage 打包，patchelf 供 deb/AppImage 重写依赖。
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libdbus-1-dev \
+            patchelf \
+            libfuse2
+
+      # 仓库没有 package.json，Tauri CLI 通过 npm 全局安装后直接调用。
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add macOS universal targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Cache cargo and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.label }}
+          cache-on-failure: true
+
+      - name: Install Tauri CLI
+        run: npm install --global @tauri-apps/cli@^2
+
+      - name: Build bundles
+        shell: bash
+        run: tauri build ${{ matrix.args }}
+
+      - name: Upload bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          # 只取安装包，跳过 .app 目录树（体积大且对发布无用）
+          path: |
+            target/release/bundle/**
+            target/*/release/bundle/**
+            !target/**/bundle/macos/**
+          if-no-files-found: error
+          retention-days: 3
+
+  release:
+    name: Publish draft release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download bundles
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: bundles-*
+          merge-multiple: true
+
+      - name: Create draft release and attach bundles
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+
+          files=(dist/**/*.msi dist/**/*.exe dist/**/*.dmg dist/**/*.deb dist/**/*.rpm dist/**/*.AppImage)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::没有找到任何安装包，构建产物可能没有上传成功"
+            exit 1
+          fi
+          printf '即将上传 %d 个文件：\n' "${#files[@]}"
+          printf '  %s\n' "${files[@]}"
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --draft \
+              --title "MoeKoo RS $TAG" \
+              --generate-notes \
+              --target "$GITHUB_SHA"
+          fi
+
+          gh release upload "$TAG" "${files[@]}" --clobber
