@@ -631,6 +631,21 @@ fn now_secs() -> i64 {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    const TEST_ROOT: &str = r"D:\ACG";
+    #[cfg(not(windows))]
+    const TEST_ROOT: &str = "/tmp/ACG";
+
+    /// 用平台原生分隔符拼路径：测试数据不能只在 Windows 上成立，
+    /// 否则 `Path::starts_with` 在 Linux 上判断不出父子关系。
+    fn test_path(parts: &[&str]) -> String {
+        let mut path = PathBuf::from(TEST_ROOT);
+        for part in parts {
+            path.push(part);
+        }
+        path.to_string_lossy().into_owned()
+    }
+
     fn item(path: &str, kind: Kind, rating: f32) -> Item {
         Item {
             path: PathBuf::from(path),
@@ -698,15 +713,16 @@ mod tests {
     #[test]
     fn rescan_preserves_rating_status_and_progress() {
         let mut db = Db::open_in_memory().unwrap();
-        db.add_root(Path::new(r"D:\ACG")).unwrap();
+        db.add_root(Path::new(TEST_ROOT)).unwrap();
         let roots = db.roots().unwrap();
-        let path = Path::new(r"D:\ACG\Anime\Frieren");
+        let frieren = test_path(&["Anime", "Frieren"]);
+        let path = Path::new(&frieren);
 
         db.save_scan(
             &roots,
             &[
-                item(path.to_str().unwrap(), Kind::Anime, 0.0),
-                item(r"D:\ACG\Anime\Bocchi", Kind::Anime, 0.0),
+                item(&frieren, Kind::Anime, 0.0),
+                item(&test_path(&["Anime", "Bocchi"]), Kind::Anime, 0.0),
             ],
         )
         .unwrap();
@@ -714,7 +730,7 @@ mod tests {
         db.set_tracking(path, WatchStatus::Doing, 3, &[1, 3, 12])
             .unwrap();
         let removed = db
-            .save_scan(&roots, &[item(path.to_str().unwrap(), Kind::Anime, 0.0)])
+            .save_scan(&roots, &[item(&frieren, Kind::Anime, 0.0)])
             .unwrap();
 
         assert_eq!(removed, 1);
@@ -740,9 +756,9 @@ mod tests {
     #[test]
     fn metadata_roundtrip_and_cleanup() {
         let mut db = Db::open_in_memory().unwrap();
-        db.add_root(Path::new(r"D:\ACG")).unwrap();
+        db.add_root(Path::new(TEST_ROOT)).unwrap();
         let roots = db.roots().unwrap();
-        let frieren = item(r"D:\ACG\Anime\Frieren", Kind::Anime, 0.0);
+        let frieren = item(&test_path(&["Anime", "Frieren"]), Kind::Anime, 0.0);
         db.save_scan(&roots, std::slice::from_ref(&frieren))
             .unwrap();
         db.set_metadata(
