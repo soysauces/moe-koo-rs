@@ -24,6 +24,7 @@
         loading: false, loaded: false, request: 0, error: null, cached: false, fallbackNote: null,
         detail: null, detailLoading: false, detailRequest: 0,
         reader: null, readerLoading: false, readerRequest: 0, readerObserver: null,
+        cacheLoading: false, cacheProgress: null,
         auth: null, authLoading: false, authRequest: null, loginLoading: false,
         checkinLoading: false,
         config: { ...defaultConfig },
@@ -188,7 +189,7 @@
         const pages = reader?.pageCount
           ? Array.from({ length: reader.pageCount }, (_, index) => comicPageHtml(index)).join("")
           : `<div class="inline-empty">正在读取章节图片列表…</div>`;
-        return `<div class="comic-reader-toolbar"><button class="comic-back" data-action="comic-back-detail">${icon("chevron-left")}返回作品</button><div class="comic-reader-title"><strong>${escapeHtml(chapter.title || `第 ${chapter.order || ""} 话`)}</strong><span>${reader?.pageCount ? `${reader.pageCount} 页 · 永久缓存` : "读取中"}</span></div><div class="comic-reader-actions"><button class="button small" data-action="comic-cache-chapter" data-id="${escapeHtml(chapter.id || "")}" ${reader?.pageCount && !s.readerLoading ? "" : "disabled"}>${icon("download")}缓存本章</button><button class="button small" data-action="reload-comic" ${s.readerLoading ? "disabled" : ""}>${icon("refresh")}刷新</button></div></div>
+        return `<div class="comic-reader-toolbar"><button class="comic-back" data-action="comic-back-detail">${icon("chevron-left")}返回作品</button><div class="comic-reader-title"><strong>${escapeHtml(chapter.title || `第 ${chapter.order || ""} 话`)}</strong><span>${reader?.pageCount ? `${reader.pageCount} 页 · 永久缓存` : "读取中"}</span></div><div class="comic-reader-actions"><span class="comic-cache-progress">${s.cacheProgress ? `缓存中 ${s.cacheProgress.cached}/${s.cacheProgress.total}` : ""}</span><button class="button small" data-action="comic-cache-chapter" data-id="${escapeHtml(chapter.id || "")}" ${reader?.pageCount && !s.readerLoading && !s.cacheLoading ? "" : "disabled"}>${icon("download")}缓存本章</button><button class="button small" data-action="reload-comic" ${s.readerLoading ? "disabled" : ""}>${icon("refresh")}刷新</button></div></div>
           <section class="comic-page-list">${pages}</section>`;
       }
 
@@ -434,17 +435,49 @@
         }
       }
 
+      function updateCacheProgress() {
+        const element = document.querySelector(".comic-cache-progress");
+        if (!element) return;
+        element.textContent = s.cacheProgress
+          ? `缓存中 ${s.cacheProgress.cached}/${s.cacheProgress.total}`
+          : "";
+      }
+
       async function cacheComicChapter(chapterId) {
-        if (!chapterId) return;
+        if (!chapterId || s.cacheLoading) return;
         const button = $(`[data-action="comic-cache-chapter"][data-id="${CSS.escape(chapterId)}"]`);
+        s.cacheLoading = true;
+        s.cacheProgress = { cached: 0, total: Number(s.reader?.pageCount || 0) };
+        updateCacheProgress();
         setBusy(button, true);
+        const timer = setInterval(async () => {
+          try {
+            const info = await invoke("comic_chapter", { chapterId, refresh: false });
+            const cached = (info.pages || []).filter((page) => page.cached).length;
+            s.cacheProgress = { cached, total: Number(info.pageCount || 0) };
+            updateCacheProgress();
+          } catch {
+            // 轮询失败不影响后台缓存任务本身。
+          }
+        }, 900);
         try {
           const result = await invoke("comic_cache_chapter", { chapterId });
+          s.cacheProgress = { cached: Number(result.cached || 0), total: Number(result.total || 0) };
+          updateCacheProgress();
           toast(`已永久缓存 ${result.cached || 0} / ${result.total || 0} 页`);
         } catch (error) {
           toast(error, "error");
         } finally {
+          clearInterval(timer);
+          s.cacheLoading = false;
           setBusy(button, false);
+          const finished = s.cacheProgress;
+          setTimeout(() => {
+            if (s.cacheProgress === finished) {
+              s.cacheProgress = null;
+              updateCacheProgress();
+            }
+          }, 1500);
         }
       }
 

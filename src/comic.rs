@@ -8,7 +8,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -36,6 +37,10 @@ const SERVER_LIST_URLS: [&str; 3] = [
     "https://rup4a04-c03.tos-cn-beijing.bytepluses.com.cn/newsvr-2025.txt",
 ];
 const PAGE_SIZE: u32 = 80;
+/// Extensions the page cache can contain. `page_path` checks them in order.
+const PAGE_EXTENSIONS: [&str; 6] = ["jpg", "gif", "webp", "png", "avif", "jpeg"];
+/// Parallelism used when prefetching a whole chapter.
+const CACHE_WORKERS: usize = 4;
 /// Albums below this chapter id are served without strip scrambling.
 const SCRAMBLE_ID: u64 = 220_980;
 const SCRAMBLE_268850: u64 = 268_850;
@@ -535,7 +540,7 @@ impl Client {
             ("username", username.to_string()),
             ("password", password.to_string()),
         ];
-        let (timestamp, text) = self.api_request(
+        let (timestamp, text, _host) = self.api_request(
             ApiMethod::Post,
             "/login",
             &[],
@@ -624,7 +629,7 @@ impl Client {
             ("user_id", session.uid.clone()),
             ("daily_id", daily_id),
         ];
-        let (timestamp, text) = self.api_request(
+        let (timestamp, text, _host) = self.api_request(
             ApiMethod::Post,
             "/daily_chk",
             &[],
@@ -852,49 +857,126 @@ impl Client {
     pub fn page(&self, chapter_id: &str, index: usize, refresh: bool) -> Result<PathBuf> {
         ensure!(valid_id(chapter_id), "18comic 章节 ID 无效");
         let info = self.chapter_info(chapter_id, refresh)?;
-        let image_url = info
-            .images
+        match self.fetch_page(chapter_id, index, &info.images, refresh) {
+            Ok(path) => Ok(path),
+            Err(first) => {
+                // 章节图片地址带 CDN 签名，可能已过期；刷新一次章节信息再重试。
+                let refreshed = self
+                    .chapter_info(chapter_id, true)
+                    .context("刷新 18comic 章节图片地址失败")?;
+                self.fetch_page(chapter_id, index, &refreshed.images, true)
+                    .map_err(|second| {
+                        anyhow!("{first}；刷新图片地址后重试仍失败: {second}")
+                    })
+            }
+        }
+    }
+
+    fn fetch_page(
+        &self,
+        chapter_id: &str,
+        index: usize,
+        images: &[String],
+        refresh: bool,
+    ) -> Result<PathBuf> {
+        let image_url = images
             .get(index)
             .with_context(|| format!("18comic 章节页码超出范围: {index}"))?;
 
         let directory = self.cache_root.join("media").join(chapter_id);
         fs::create_dir_all(&directory).context("无法创建 18comic 章节缓存目录")?;
-        let jpg_path = directory.join(format!("{:05}.jpg", index + 1));
-        let gif_path = directory.join(format!("{:05}.gif", index + 1));
         if !refresh {
-            if jpg_path.exists() {
-                return Ok(jpg_path);
-            }
-            if gif_path.exists() {
-                return Ok(gif_path);
+            if let Some(path) = cached_page_path(&directory, index) {
+                return Ok(path);
             }
         }
 
         let bytes = self.download_image(image_url)?;
-        let (payload, extension) = if is_gif(&bytes) {
-            (bytes, "gif")
-        } else {
-            let rows = image_aid(image_url)
-                .map(|aid| scramble_rows(aid, &image_stem(image_url)))
-                .unwrap_or(0);
-            (descramble_to_jpeg(&bytes, rows)?, "jpg")
-        };
+        let (payload, extension) = self.encode_page(image_url, &bytes)?;
         let output = directory.join(format!("{:05}.{extension}", index + 1));
         write_atomic(&output, &payload)?;
-        let _ = fs::remove_file(if extension == "jpg" { &gif_path } else { &jpg_path });
+        for candidate in PAGE_EXTENSIONS {
+            let path = directory.join(format!("{:05}.{candidate}", index + 1));
+            if path != output {
+                let _ = fs::remove_file(path);
+            }
+        }
         Ok(output)
     }
 
-    /// Prefetches every page of a chapter. Existing files are reused.
-    pub fn cache_chapter(&self, chapter_id: &str) -> Result<ComicCacheReport> {
-        let info = self.chapter_info(chapter_id, false)?;
-        let total = info.images.len();
-        let mut cached = 0;
-        for index in 0..total {
-            self.page(chapter_id, index, false)?;
-            cached += 1;
+    /// Keeps the original bytes when the page is not strip-scrambled, and only
+    /// re-encodes scrambled JPEG/WebP/PNG pages.
+    fn encode_page(&self, image_url: &str, bytes: &[u8]) -> Result<(Vec<u8>, &'static str)> {
+        if is_gif(bytes) {
+            return Ok((bytes.to_vec(), "gif"));
         }
-        Ok(ComicCacheReport { total, cached })
+        let rows = image_aid(image_url)
+            .map(|aid| scramble_rows(aid, &image_stem(image_url)))
+            .unwrap_or(0);
+        if rows == 0 {
+            if let Some(extension) = source_extension(bytes) {
+                return Ok((bytes.to_vec(), extension));
+            }
+        }
+        Ok((descramble_to_jpeg(bytes, rows)?, "jpg"))
+    }
+
+    /// Prefetches every page of a chapter with a small worker pool.
+    pub fn cache_chapter(&self, chapter_id: &str) -> Result<ComicCacheReport> {
+        let mut info = self.chapter_info(chapter_id, false)?;
+        let total = info.images.len();
+        if total == 0 {
+            return Ok(ComicCacheReport {
+                total: 0,
+                cached: 0,
+            });
+        }
+
+        let all: Vec<usize> = (0..total).collect();
+        let mut failures = self.download_pages(chapter_id, &info.images, &all, false);
+        if !failures.is_empty() {
+            // 缓存的图片地址可能带过期签名，刷新后重试失败的页。
+            info = self
+                .chapter_info(chapter_id, true)
+                .context("刷新 18comic 章节图片地址失败")?;
+            let retry: Vec<usize> = failures.iter().map(|(index, _)| *index).collect();
+            failures = self.download_pages(chapter_id, &info.images, &retry, true);
+        }
+        if let Some((index, error)) = failures.into_iter().next() {
+            return Err(error)
+                .with_context(|| format!("18comic 缓存章节失败（第 {} 页）", index + 1));
+        }
+        Ok(ComicCacheReport {
+            total,
+            cached: total,
+        })
+    }
+
+    fn download_pages(
+        &self,
+        chapter_id: &str,
+        images: &[String],
+        indexes: &[usize],
+        refresh: bool,
+    ) -> Vec<(usize, anyhow::Error)> {
+        let next = AtomicUsize::new(0);
+        let failures = Mutex::new(Vec::new());
+        thread::scope(|scope| {
+            for _ in 0..CACHE_WORKERS.min(indexes.len()) {
+                scope.spawn(|| loop {
+                    let cursor = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(index) = indexes.get(cursor).copied() else {
+                        break;
+                    };
+                    if let Err(error) = self.fetch_page(chapter_id, index, images, refresh) {
+                        if let Ok(mut failures) = failures.lock() {
+                            failures.push((index, error));
+                        }
+                    }
+                });
+            }
+        });
+        failures.into_inner().unwrap_or_default()
     }
 
     fn chapter_info(&self, chapter_id: &str, refresh: bool) -> Result<ChapterInfo> {
@@ -906,16 +988,31 @@ impl Client {
             }
         }
 
-        let data = self.api_json(
-            "/comic_read",
-            &[
-                ("id", chapter_id.to_string()),
-                ("express", String::new()),
-            ],
-            false,
-            API_TIMEOUT,
-        )?;
-        let images = parse_image_urls(&data, chapter_id, &self.mirror());
+        let query = [
+            ("id", chapter_id.to_string()),
+            ("express", String::new()),
+        ];
+        let (mut data, mut host) =
+            self.api_json_with_host("/comic_read", &query, false, API_TIMEOUT)?;
+        let mut images = parse_image_urls(&data, chapter_id, &self.mirror());
+        if images.is_empty() {
+            // 某些线路（例如被系统代理转发的节点）会返回 200 但空图片列表；
+            // 把它降到队尾并换下一个节点重试。
+            for _ in 0..self.host_snapshot().len().saturating_sub(1) {
+                self.deprioritize_host(&host);
+                match self.api_json_with_host("/comic_read", &query, false, API_TIMEOUT) {
+                    Ok((next_data, next_host)) => {
+                        data = next_data;
+                        host = next_host;
+                        images = parse_image_urls(&data, chapter_id, &self.mirror());
+                        if !images.is_empty() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
         ensure!(!images.is_empty(), "18comic 此章节暂无可读取的图片");
         let info = ChapterInfo { images };
         write_json(&cache_file, &info)?;
@@ -923,13 +1020,7 @@ impl Client {
     }
 
     fn page_path(&self, chapter_id: &str, index: usize) -> Option<PathBuf> {
-        let directory = self.cache_root.join("media").join(chapter_id);
-        let jpg = directory.join(format!("{:05}.jpg", index + 1));
-        if jpg.exists() {
-            return Some(jpg);
-        }
-        let gif = directory.join(format!("{:05}.gif", index + 1));
-        gif.exists().then_some(gif)
+        cached_page_path(&self.cache_root.join("media").join(chapter_id), index)
     }
 
     pub fn cover_data_url(&self, url: &str) -> Result<String, String> {
@@ -1059,7 +1150,7 @@ impl Client {
         use_auth: bool,
         timeout: Duration,
     ) -> Result<Value> {
-        let (timestamp, text) = self.api_request(
+        let (timestamp, text, _host) = self.api_request(
             ApiMethod::Get,
             path,
             query,
@@ -1069,6 +1160,27 @@ impl Client {
             timeout,
         )?;
         self.decode_api_payload(&text, &timestamp)
+    }
+
+    /// Same as `api_json`, but also reports which host served the response so
+    /// the caller can retry another node when the payload is unusable.
+    fn api_json_with_host(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        use_auth: bool,
+        timeout: Duration,
+    ) -> Result<(Value, String)> {
+        let (timestamp, text, host) = self.api_request(
+            ApiMethod::Get,
+            path,
+            query,
+            None,
+            use_auth,
+            TOKEN_SECRET,
+            timeout,
+        )?;
+        Ok((self.decode_api_payload(&text, &timestamp)?, host))
     }
 
     fn decode_api_payload(&self, text: &str, timestamp: &str) -> Result<Value> {
@@ -1119,7 +1231,7 @@ impl Client {
         use_auth: bool,
         secret: &str,
         timeout: Duration,
-    ) -> Result<(String, String)> {
+    ) -> Result<(String, String, String)> {
         let hosts = self.host_snapshot();
         let mut errors = Vec::new();
         let started = Instant::now();
@@ -1158,7 +1270,7 @@ impl Client {
                             continue;
                         }
                         self.prefer_host(&host);
-                        return Ok((timestamp, text));
+                        return Ok((timestamp, text, host));
                     }
                     if status.is_server_error()
                         || status == StatusCode::TOO_MANY_REQUESTS
@@ -1243,6 +1355,17 @@ impl Client {
             if let Some(index) = hosts.iter().position(|candidate| candidate == host) {
                 let host = hosts.remove(index);
                 hosts.insert(0, host);
+            }
+        }
+    }
+
+    /// Moves a host that returned a 200 response with an unusable payload to
+    /// the end of the list so the next request tries another node.
+    fn deprioritize_host(&self, host: &str) {
+        if let Ok(mut hosts) = self.api_hosts.write() {
+            if let Some(index) = hosts.iter().position(|candidate| candidate == host) {
+                let host = hosts.remove(index);
+                hosts.push(host);
             }
         }
     }
@@ -1598,6 +1721,24 @@ fn reverse_strips(source: &RgbImage, rows: usize) -> RgbImage {
 
 fn is_gif(bytes: &[u8]) -> bool {
     bytes.starts_with(b"GIF")
+}
+
+fn cached_page_path(directory: &Path, index: usize) -> Option<PathBuf> {
+    PAGE_EXTENSIONS
+        .iter()
+        .map(|extension| directory.join(format!("{:05}.{extension}", index + 1)))
+        .find(|path| path.exists())
+}
+
+fn source_extension(bytes: &[u8]) -> Option<&'static str> {
+    match image::guess_format(bytes).ok()? {
+        ImageFormat::Jpeg => Some("jpg"),
+        ImageFormat::Png => Some("png"),
+        ImageFormat::WebP => Some("webp"),
+        ImageFormat::Gif => Some("gif"),
+        ImageFormat::Avif => Some("avif"),
+        _ => None,
+    }
 }
 
 fn image_mime(bytes: &[u8]) -> &'static str {

@@ -1071,7 +1071,8 @@ h1 { margin: 0; font-size: 27px; font-weight: 750; letter-spacing: -0.8px; }
 .comic-reader-title strong, .comic-reader-title span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .comic-reader-title strong { font-size: 13px; }
 .comic-reader-title span { margin-top: 4px; color: var(--muted); font-size: 9px; }
-.comic-reader-actions { display: flex; flex: 0 0 auto; gap: 7px; }
+.comic-reader-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 7px; }
+.comic-cache-progress { color: var(--muted); font-size: 10px; white-space: nowrap; }
 .comic-page-list { display: flex; flex-direction: column; align-items: center; gap: 15px; padding-bottom: 30px; }
 .comic-page { position: relative; width: min(100%, 940px); overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-soft); }
 .comic-page img { display: block; width: 100%; height: auto; opacity: 0; transition: opacity 180ms ease; }
