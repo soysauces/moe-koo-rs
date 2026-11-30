@@ -104,7 +104,6 @@ function asmrPlayerHtml() {
   return `<section class="asmr-player" aria-label="ASMR 本地播放器"><div class="asmr-player-heading"><div><span class="asmr-kicker">NOW PLAYING</span><h3>${escapeHtml(player.title || player.trackPath)}</h3></div><span class="asmr-cache-badge">${icon(player.cached ? "check" : "download")}${player.cached ? "本地缓存" : "已缓存到本地"}</span></div>
     <div class="asmr-subtitle-stage"><div class="asmr-subtitle-display">${showTranslation ? `<span class="asmr-translated-line">${escapeHtml(translationText)}</span><span class="asmr-original-line">${escapeHtml(original)}</span>` : `<span class="asmr-translated-line">${escapeHtml(original)}</span>`}</div><div class="asmr-player-time"><span id="asmr-current-time">${asmrTime(player.currentTime || 0)}</span><span>/</span><span id="asmr-duration">${asmrTime(player.duration || 0)}</span></div></div>
     <audio id="asmr-audio" controls preload="metadata" src="${escapeHtml(player.url)}"></audio>
-    <input id="asmr-seek" class="asmr-seek" type="range" min="0" max="${player.duration || 0}" step="0.1" value="${player.currentTime || 0}" aria-label="播放进度" ${player.duration ? "" : "disabled"} />
     <div class="asmr-player-footer"><label class="asmr-checkbox"><input id="asmr-auto-translate" type="checkbox" ${s.autoTranslate ? "checked" : ""} />自动翻译为简体中文</label><span id="asmr-translation-status" class="asmr-translation-status ${player.translation?.error ? "error" : ""}">${escapeHtml(asmrTranslationStatus(player))}</span></div>
     ${player.cues.length ? `<p class="asmr-privacy-note">${icon("sparkles")}${asmrTranslationStatus(player) === "字幕已是简体中文 · 无需翻译" ? "当前字幕已是简体中文，无需发送到在线翻译服务。" : "自动翻译会将当前音轨的字幕文本发送到 Google 翻译，失败时尝试备用服务；始终保留原文。"}</p>` : ""}
   </section>`;
@@ -137,9 +136,6 @@ function mountAsmrPlayer() {
   audio.addEventListener("play", () => { player.wasPlaying = true; });
   audio.addEventListener("pause", () => { player.wasPlaying = false; });
   audio.addEventListener("error", () => toast("音频加载失败，请返回重新选择音轨", "error"));
-  $("#asmr-seek")?.addEventListener("input", (event) => {
-    if (Number.isFinite(audio.duration)) audio.currentTime = Number(event.target.value);
-  });
   updateAsmrPlaybackDom();
 }
 
@@ -152,14 +148,8 @@ function updateAsmrPlaybackDom() {
   player.activeCue = player.cues.findIndex((cue) => player.currentTime >= cue.start && player.currentTime < cue.end);
   const current = $("#asmr-current-time");
   const duration = $("#asmr-duration");
-  const seek = $("#asmr-seek");
   if (current) current.textContent = asmrTime(player.currentTime);
   if (duration) duration.textContent = asmrTime(player.duration);
-  if (seek) {
-    seek.max = String(player.duration || 0);
-    seek.value = String(player.currentTime);
-    seek.disabled = !player.duration;
-  }
   const cue = player.activeCue >= 0 ? player.cues[player.activeCue] : null;
   const display = $(".asmr-subtitle-display");
   if (!display) return;

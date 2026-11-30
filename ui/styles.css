@@ -163,11 +163,12 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .icon-button[data-action="close-modal"]:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong)); background: var(--accent-soft); color: var(--accent-strong); }
 .icon-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sidebar-footer { margin-top: auto; padding: 18px 7px 0; }
-.local-badge { display: flex; align-items: center; gap: 9px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-soft); }
+.local-badge { display: flex; min-height: 48px; align-items: center; gap: 10px; margin-bottom: 7px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-soft); }
 .status-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px var(--green-soft); }
-.local-badge div { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
-.local-badge strong { font-size: 11px; font-weight: 650; }
-.local-badge div span { color: var(--muted); font-size: 10px; }
+.local-badge-icon { display: grid; width: 31px; height: 31px; flex: 0 0 auto; place-items: center; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
+.local-badge-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
+.local-badge strong { color: var(--text); font-size: 11px; font-weight: 650; }
+.local-badge-copy span { color: var(--muted); font-size: 9px; }
 .sidebar-settings { display: flex; width: 100%; min-height: 48px; align-items: center; gap: 10px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-soft); color: var(--text-soft); text-align: left; transition: background 150ms ease, border-color 150ms ease; }
 .sidebar-settings:hover { border-color: var(--border-strong); background: var(--surface); }
 .sidebar-settings-icon { display: grid; width: 31px; height: 31px; flex: 0 0 auto; place-items: center; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text-soft); }
@@ -838,7 +839,6 @@ h1 { margin: 0; font-size: 27px; font-weight: 750; letter-spacing: -0.8px; }
 .asmr-original-line { max-height: 48px; overflow: auto; color: rgba(255,255,255,.68); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .asmr-player-time { position: absolute; right: 11px; bottom: 9px; display: flex; gap: 5px; color: rgba(255,255,255,.55); font-size: 9px; font-variant-numeric: tabular-nums; }
 .asmr-player audio { display: block; width: 100%; height: 42px; margin-top: 13px; }
-.asmr-seek { width: 100%; height: 4px; margin: 7px 0 10px; accent-color: var(--violet); cursor: pointer; }
 .asmr-player-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 5px; }
 .asmr-translation-status { color: var(--muted); font-size: 9px; text-align: right; }
 .asmr-translation-status.error { color: #d45c68; }

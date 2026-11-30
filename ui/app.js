@@ -443,7 +443,21 @@ function renderModal() {
 function renderAccountPanel() {
   const root = $("#account-root");
   if (!root) return;
-  root.innerHTML = state.accountOpen ? accountPanelHtml() : "";
+  if (!state.accountOpen) {
+    if (root.innerHTML) root.innerHTML = "";
+    return;
+  }
+  const panel = $(".account-panel", root);
+  if (!panel) {
+    root.innerHTML = accountPanelHtml();
+    hydrateIcons(root);
+    observeCovers(root);
+    return;
+  }
+  const body = $(".account-panel-body", panel);
+  if (body) body.innerHTML = accountPanelBodyHtml();
+  const refresh = $('[data-action="refresh-auth"]', panel);
+  if (refresh) refresh.disabled = state.auth.loading;
   hydrateIcons(root);
   observeCovers(root);
 }
@@ -459,8 +473,10 @@ const authStateLabels = {
   error: "状态异常",
 };
 
-function accountPanelHtml() {
-  const providers = window.MoeKooModules?.authProviders?.() || [];
+function accountPanelBodyHtml() {
+  const allProviders = window.MoeKooModules?.authProviders?.() || [];
+  const focusedProvider = state.accountProvider || "";
+  const providers = focusedProvider ? allProviders.filter((module) => module.auth.id === focusedProvider) : allProviders;
   const cards = providers.map((module) => {
     const auth = module.auth;
     const status = state.auth.providers[auth.id] || { provider: auth.id, state: "signed_out" };
@@ -471,7 +487,12 @@ function accountPanelHtml() {
       ${auth.accountHtml?.(status) || ""}
     </section>`;
   }).join("");
-  return `<div class="account-panel-backdrop" data-action="close-account-center"><aside class="account-panel" role="dialog" aria-modal="true" aria-labelledby="account-panel-title"><header class="account-panel-header"><div><span class="account-panel-eyebrow">ACCOUNT CENTER</span><h2 id="account-panel-title">账号与连接</h2></div><button class="icon-button" data-action="close-account-center" aria-label="关闭账号中心">${icon("close")}</button></header><div class="account-panel-body"><p class="settings-description">每个模块使用独立账号和凭据。登录一个模块不会影响其他模块；退出登录只删除该模块在本机保存的令牌。</p>${state.auth.error ? `<div class="auth-notice error">${icon("close")}<span class="auth-notice-copy">${escapeHtml(state.auth.error)}</span></div>` : ""}${cards || `<div class="empty-state"><h2>暂无可登录模块</h2></div>`}</div><footer class="account-panel-footer"><span>${icon("key")}凭据仅保存在本机</span><button class="button primary" data-action="refresh-auth" ${state.auth.loading ? "disabled" : ""}>${icon("refresh")}刷新状态</button></footer></aside></div>`;
+  const intro = focusedProvider && providers.length === 1 ? `登录 ${escapeHtml(providers[0].auth.label)} 账号使用该模块独立的凭据，不会影响其他模块。` : "每个模块使用独立账号和凭据。登录一个模块不会影响其他模块；退出登录只删除该模块在本机保存的令牌。";
+  return `<p class="settings-description">${intro}</p>${state.auth.error ? `<div class="auth-notice error">${icon("close")}<span class="auth-notice-copy">${escapeHtml(state.auth.error)}</span></div>` : ""}${cards || `<div class="empty-state"><h2>暂无可登录模块</h2></div>`}`;
+}
+
+function accountPanelHtml() {
+  return `<div class="account-panel-backdrop" data-action="close-account-center"><aside class="account-panel" role="dialog" aria-modal="true" aria-labelledby="account-panel-title"><header class="account-panel-header"><div><span class="account-panel-eyebrow">ACCOUNT CENTER</span><h2 id="account-panel-title">账号与连接</h2></div><button class="icon-button" data-action="close-account-center" aria-label="关闭账号中心">${icon("close")}</button></header><div class="account-panel-body">${accountPanelBodyHtml()}</div><footer class="account-panel-footer"><span>${icon("key")}凭据仅保存在本机</span><button class="button primary" data-action="refresh-auth" ${state.auth.loading ? "disabled" : ""}>${icon("refresh")}刷新状态</button></footer></aside></div>`;
 }
 
 async function loadAuthCenter() {
