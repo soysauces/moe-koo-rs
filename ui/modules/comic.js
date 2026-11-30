@@ -148,11 +148,16 @@
       }
 
       function comicBrowseHtml() {
+        const weeklyEmpty = s.tab === "week" && !s.keyword;
+        const emptyTitle = weeklyEmpty ? "本周榜单暂时没有数据" : "没有找到漫画";
+        const emptyHint = weeklyEmpty
+          ? "18comic 服务端本周榜单当前为空，切换到月榜可以继续浏览。"
+          : "换一个关键词，或切换周榜 / 月榜再试。";
         const cards = s.items.length
           ? `<section class="comic-work-grid">${s.items.map(comicCard).join("")}</section>`
           : s.loading || (!s.loaded && !s.error)
             ? skeletonGrid(10)
-            : `<section class="empty-state"><div class="empty-illustration">${icon("book")}</div><h2>没有找到漫画</h2><p>换一个关键词，或切换周榜 / 月榜再试。</p></section>`;
+            : `<section class="empty-state"><div class="empty-illustration">${icon("book")}</div><h2>${emptyTitle}</h2><p>${emptyHint}</p></section>`;
         return `${comicHeroHtml()}
           <section class="comic-filter-panel"><div class="comic-tabs" role="tablist"><button class="comic-tab ${!s.keyword && s.tab === "week" ? "active" : ""}" data-action="comic-tab" data-tab="week">${icon("calendar")}周榜</button><button class="comic-tab ${!s.keyword && s.tab === "month" ? "active" : ""}" data-action="comic-tab" data-tab="month">${icon("star")}月榜</button></div><form id="comic-search-form" class="comic-search-row"><label class="search-field">${icon("search")}<input name="keyword" type="search" placeholder="搜索标题、作者或 JM 号…" value="${escapeHtml(s.keyword)}" /></label><button class="button primary" type="submit">${icon("search")}搜索</button></form></section>
           ${s.error ? onlineErrorBanner(s.error, "reload-comic") : ""}
