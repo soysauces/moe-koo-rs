@@ -1,14 +1,18 @@
 name: Release
 
 # 触发方式：
-#   1. push 形如 v0.1.0 的 tag  -> 三平台打包并创建 draft Release（附件 = 安装包）
+#   1. push 形如 v0.1.0 的 tag  -> 打包并创建 draft Release（附件 = 安装包）
 #   2. 手动 Run workflow        -> 只打包，产物保留 3 天，可从运行页下载
+#
+# 当前范围：只打 Windows（.msi + NSIS .exe）。Linux / macOS 的矩阵项已注释保留，
+# 需要时取消注释即可，对应的依赖安装与 universal target 步骤都写好了。
 #
 # 说明：
 #   * 版本号来自 tauri.conf.json / Cargo.toml，tag 只用来命名 Release，请保持一致。
 #   * 公开仓库使用标准 GitHub 托管 runner 不计费；私有仓库会消耗额度
 #     （Linux 1x / Windows 2x / macOS 10x），建议私有仓库先手动触发验证。
-#   * 未配置签名：macOS 产物未公证（Gatekeeper 会拦），Windows 产物未签名（会触发 SmartScreen）。
+#   * 未配置签名：Windows 安装包未签名（用户会看到 SmartScreen 警告）。
+#     macOS 未公证（Gatekeeper 会拦），恢复 macOS 打包时要一并考虑。
 #     需要正式分发时再补这些 secrets 与环境变量：
 #       APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD / APPLE_SIGNING_IDENTITY
 #       APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID
@@ -40,18 +44,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: Linux
-            os: ubuntu-22.04
-            args: ''
-            artifact: bundles-linux
           - label: Windows
             os: windows-latest
             args: ''
             artifact: bundles-windows
-          - label: macOS-universal
-            os: macos-latest
-            args: '--target universal-apple-darwin'
-            artifact: bundles-macos
+          # - label: Linux
+          #   os: ubuntu-22.04
+          #   args: ''
+          #   artifact: bundles-linux
+          # - label: macOS-universal
+          #   os: macos-latest
+          #   args: '--target universal-apple-darwin'
+          #   artifact: bundles-macos
 
     steps:
       - name: Checkout
