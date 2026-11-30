@@ -61,7 +61,7 @@ const API_HOST_TIMEOUT: Duration = Duration::from_secs(12);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(12);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Per-CDN-candidate budget; a dead host is skipped quickly.
-const IMAGE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+const IMAGE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// API nodes published by the app. The first working host is kept in front.
 const DEFAULT_API_HOSTS: [&str; 6] = [

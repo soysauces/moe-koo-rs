@@ -334,6 +334,16 @@
           if (image.complete && image.naturalWidth > 0) markLoaded();
           else image.addEventListener("load", markLoaded, { once: true });
         } catch (error) {
+          // CDN 偶发超时/限流时自动再试一次，第二次失败才显示重试按钮。
+          if (image.isConnected && image.dataset.retried !== "true") {
+            image.dataset.retried = "true";
+            setTimeout(() => {
+              if (!image.isConnected) return;
+              image.dataset.loading = "false";
+              enqueueComicPage(image);
+            }, 700);
+            return;
+          }
           markComicPageError(image, index, chapterId);
         }
       }
@@ -611,6 +621,7 @@
             const image = $(`img[data-comic-page="${index}"][data-chapter-id="${CSS.escape(chapterId)}"]`);
             if (image) {
               image.dataset.loading = "false";
+              delete image.dataset.retried;
               enqueueComicPage(image);
             }
             break;
