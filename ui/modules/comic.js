@@ -299,6 +299,16 @@
         }
       }
 
+      function fitComicPageWidth(image) {
+        const page = image.closest(".comic-page");
+        if (!page || !image.naturalWidth) return;
+        const available = page.parentElement?.clientWidth || 940;
+        // Never upscale a page beyond its native width; webtoon pages are
+        // commonly ~720px wide and stretching them to the 940px column made
+        // the artwork look soft.
+        page.style.width = `${Math.min(image.naturalWidth, available, 940)}px`;
+      }
+
       async function loadComicPage(image) {
         if (!image || image.dataset.loading === "true" || image.classList.contains("loaded")) return;
         const chapterId = image.dataset.chapterId;
@@ -315,6 +325,7 @@
           });
           if (ctx.state.view !== "comic" || s.reader?.chapter?.id !== chapterId) return;
           const markLoaded = () => {
+            fitComicPageWidth(image);
             image.classList.add("loaded");
             page?.classList.add("loaded");
           };
