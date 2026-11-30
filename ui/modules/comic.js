@@ -8,6 +8,7 @@
       "comic-config", "comic-mirror-preset",
       "comic-tab", "comic-prev", "comic-next", "comic-open-album",
       "comic-back", "comic-back-detail", "comic-open-chapter",
+      "comic-prev-page", "comic-next-page", "comic-fit-toggle",
       "comic-cache-chapter", "comic-retry-page",
     ],
     forms: ["comic-search-form", "comic-login-form", "comic-config-form"],
@@ -23,7 +24,8 @@
         tab: "week", keyword: "", items: [], page: 1, pageSize: 80, hasMore: false,
         loading: false, loaded: false, request: 0, error: null, cached: false, fallbackNote: null,
         detail: null, detailLoading: false, detailRequest: 0,
-        reader: null, readerLoading: false, readerRequest: 0, readerObserver: null,
+        reader: null, readerLoading: false, readerRequest: 0, readerObserver: null, readerUnloadObserver: null,
+        fitWidth: localStorage.getItem("moe-koo-rs-comic-fit") === "1",
         cacheLoading: false, cacheProgress: null,
         auth: null, authLoading: false, authRequest: null, loginLoading: false,
         checkinLoading: false,
@@ -31,6 +33,8 @@
       };
       let pageQueue = [];
       let pageActive = 0;
+      let readerScrollHandler = null;
+      let readerScrollRaf = 0;
       const PAGE_CONCURRENCY = 4;
 
       function comicUserName(auth) {
@@ -86,7 +90,7 @@
         } catch {
           s.config = { ...defaultConfig };
         }
-        if (ctx.state.view === "comic") render(false);
+        if (ctx.state.view === "comic" && !s.reader) render(false);
       }
 
       async function openComicConfig() {
@@ -110,7 +114,7 @@
             if (item.id) item.coverUrl = comicCoverUrl(item.id);
           });
           if (s.detail?.id) s.detail.coverUrl = comicCoverUrl(s.detail.id);
-          render(false);
+          if (!s.reader) render(false);
           toast(`18comic 线路已更新：${s.config.mirror}`);
         } catch (error) {
           toast(error, "error");
@@ -192,7 +196,7 @@
         const pages = reader?.pageCount
           ? Array.from({ length: reader.pageCount }, (_, index) => comicPageHtml(index)).join("")
           : `<div class="inline-empty">正在读取章节图片列表…</div>`;
-        return `<div class="comic-reader-toolbar"><button class="comic-back" data-action="comic-back-detail">${icon("chevron-left")}返回作品</button><div class="comic-reader-title"><strong>${escapeHtml(chapter.title || `第 ${chapter.order || ""} 话`)}</strong><span>${reader?.pageCount ? `${reader.pageCount} 页 · 永久缓存` : "读取中"}</span></div><div class="comic-reader-actions"><span class="comic-cache-progress">${s.cacheProgress ? `缓存中 ${s.cacheProgress.cached}/${s.cacheProgress.total}` : ""}</span><button class="button small" data-action="comic-cache-chapter" data-id="${escapeHtml(chapter.id || "")}" ${reader?.pageCount && !s.readerLoading && !s.cacheLoading ? "" : "disabled"}>${icon("download")}缓存本章</button><button class="button small" data-action="reload-comic" ${s.readerLoading ? "disabled" : ""}>${icon("refresh")}刷新</button></div></div>
+        return `<div class="comic-reader-toolbar"><button class="comic-back" data-action="comic-back-detail">${icon("chevron-left")}返回作品</button><div class="comic-reader-title"><strong>${escapeHtml(chapter.title || `第 ${chapter.order || ""} 话`)}</strong><span>${reader?.pageCount ? `${reader.pageCount} 页 · 永久缓存` : "读取中"}</span></div><div class="comic-reader-actions"><button class="icon-button" data-action="comic-prev-page" aria-label="上一页">${icon("chevron-left")}</button><span class="comic-page-indicator">1 / ${reader?.pageCount || 0}</span><button class="icon-button" data-action="comic-next-page" aria-label="下一页">${icon("chevron-right")}</button><button class="button small comic-fit-toggle ${s.fitWidth ? "active" : ""}" data-action="comic-fit-toggle" aria-pressed="${s.fitWidth}">${icon("fullscreen")}<span>${s.fitWidth ? "适合宽度" : "原始大小"}</span></button><span class="comic-cache-progress">${s.cacheProgress ? `缓存中 ${s.cacheProgress.cached}/${s.cacheProgress.total}` : ""}</span><button class="button small" data-action="comic-cache-chapter" data-id="${escapeHtml(chapter.id || "")}" ${reader?.pageCount && !s.readerLoading && !s.cacheLoading ? "" : "disabled"}>${icon("download")}缓存本章</button><button class="button small" data-action="reload-comic" ${s.readerLoading ? "disabled" : ""}>${icon("refresh")}刷新</button></div></div>
           <section class="comic-page-list">${pages}</section>`;
       }
 
@@ -211,7 +215,7 @@
         s.loading = true;
         s.error = null;
         s.fallbackNote = null;
-        if (ctx.state.view === "comic") render(false);
+        if (ctx.state.view === "comic" && !s.reader) render(false);
         try {
           const result = keyword
             ? await invoke("comic_search", { keyword, page, refresh })
@@ -231,7 +235,7 @@
         } finally {
           if (request === s.request) {
             s.loading = false;
-            if (ctx.state.view === "comic") render(false);
+            if (ctx.state.view === "comic" && !s.reader) render(false);
           }
         }
       }
@@ -302,11 +306,82 @@
       function fitComicPageWidth(image) {
         const page = image.closest(".comic-page");
         if (!page || !image.naturalWidth) return;
+        page.dataset.naturalWidth = String(image.naturalWidth);
+        page.style.aspectRatio = `${image.naturalWidth} / ${image.naturalHeight}`;
         const available = page.parentElement?.clientWidth || 940;
-        // Never upscale a page beyond its native width; webtoon pages are
-        // commonly ~720px wide and stretching them to the 940px column made
-        // the artwork look soft.
-        page.style.width = `${Math.min(image.naturalWidth, available, 940)}px`;
+        const width = s.fitWidth
+          ? Math.min(available, 940)
+          : Math.min(image.naturalWidth, available, 940);
+        page.style.width = `${width}px`;
+      }
+
+      function applyComicFitWidth() {
+        $$(".comic-page").forEach((page) => {
+          const natural = Number(page.dataset.naturalWidth || 0);
+          if (!natural) return;
+          const available = page.parentElement?.clientWidth || 940;
+          const width = s.fitWidth ? Math.min(available, 940) : Math.min(natural, available, 940);
+          page.style.width = `${width}px`;
+        });
+      }
+
+      function currentComicPageIndex() {
+        const root = $("#view-root");
+        if (!root) return 0;
+        const rect = root.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + Math.min(rect.height * 0.5, 360);
+        const page = document.elementFromPoint(x, y)?.closest(".comic-page");
+        if (page) return Number(page.dataset.pageIndex || 0);
+        for (const candidate of $$(".comic-page")) {
+          const bounds = candidate.getBoundingClientRect();
+          if (bounds.top <= y && bounds.bottom >= y) return Number(candidate.dataset.pageIndex || 0);
+        }
+        return 0;
+      }
+
+      function updateComicPageIndicator() {
+        const indicator = $(".comic-page-indicator");
+        if (!indicator) return;
+        const total = Number(s.reader?.pageCount || 0);
+        const index = Math.min(currentComicPageIndex(), Math.max(total - 1, 0));
+        indicator.textContent = `${total ? index + 1 : 0} / ${total}`;
+      }
+
+      function scrollToComicPage(index) {
+        const pages = $$(".comic-page");
+        if (!pages.length) return;
+        const target = pages[Math.max(0, Math.min(index, pages.length - 1))];
+        const root = $("#view-root");
+        if (!root) return;
+        const toolbar = $(".comic-reader-toolbar");
+        const gap = (toolbar?.offsetHeight || 60) + 10;
+        const top = target.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - gap;
+        root.scrollTo({ top: Math.max(0, top), behavior: "auto" });
+        requestAnimationFrame(updateComicPageIndicator);
+      }
+
+      function detachComicReaderScroll() {
+        const root = $("#view-root");
+        if (root && readerScrollHandler) root.removeEventListener("scroll", readerScrollHandler);
+        if (readerScrollRaf) cancelAnimationFrame(readerScrollRaf);
+        readerScrollRaf = 0;
+      }
+
+      function attachComicReaderScroll() {
+        const root = $("#view-root");
+        if (!root) return;
+        if (!readerScrollHandler) {
+          readerScrollHandler = () => {
+            if (readerScrollRaf) return;
+            readerScrollRaf = requestAnimationFrame(() => {
+              readerScrollRaf = 0;
+              updateComicPageIndicator();
+            });
+          };
+        }
+        root.removeEventListener("scroll", readerScrollHandler);
+        root.addEventListener("scroll", readerScrollHandler, { passive: true });
       }
 
       async function loadComicPage(image) {
@@ -317,6 +392,8 @@
         image.dataset.loading = "true";
         const page = image.closest(".comic-page");
         page?.classList.remove("error");
+        const placeholderLabel = page?.querySelector(".comic-page-placeholder span");
+        if (placeholderLabel) placeholderLabel.textContent = `第 ${index + 1} 页 · 正在读取缓存`;
         try {
           const result = await invoke("comic_page", {
             chapterId,
@@ -325,9 +402,11 @@
           });
           if (ctx.state.view !== "comic" || s.reader?.chapter?.id !== chapterId) return;
           const markLoaded = () => {
+            image.dataset.loading = "false";
             fitComicPageWidth(image);
             image.classList.add("loaded");
             page?.classList.add("loaded");
+            updateComicPageIndicator();
           };
           image.addEventListener("error", () => markComicPageError(image, index, chapterId), { once: true });
           image.src = result.url;
@@ -346,6 +425,20 @@
           }
           markComicPageError(image, index, chapterId);
         }
+      }
+
+      function unloadComicPage(image) {
+        if (!image || image.dataset.loading === "true" || !image.getAttribute("src")) return;
+        const page = image.closest(".comic-page");
+        const index = Number(image.dataset.comicPage) || 0;
+        image.removeAttribute("src");
+        image.classList.remove("loaded");
+        page?.classList.remove("loaded");
+        image.dataset.loading = "false";
+        delete image.dataset.retried;
+        const label = page?.querySelector(".comic-page-placeholder span");
+        if (label) label.textContent = `第 ${index + 1} 页 · 已释放内存`;
+        s.readerObserver?.observe(image);
       }
 
       function pumpComicPages() {
@@ -375,10 +468,16 @@
           s.readerObserver.disconnect();
           s.readerObserver = null;
         }
+        if (s.readerUnloadObserver) {
+          s.readerUnloadObserver.disconnect();
+          s.readerUnloadObserver = null;
+        }
         const images = $$("img[data-comic-page]");
         if (!images.length) return;
         if (!("IntersectionObserver" in window)) {
           images.forEach(enqueueComicPage);
+          attachComicReaderScroll();
+          updateComicPageIndicator();
           return;
         }
         s.readerObserver = new IntersectionObserver((entries) => {
@@ -389,6 +488,15 @@
           });
         }, { rootMargin: "900px" });
         images.forEach((image) => s.readerObserver.observe(image));
+        s.readerUnloadObserver = new IntersectionObserver((entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) return;
+            unloadComicPage(entry.target.querySelector("img[data-comic-page]"));
+          });
+        }, { rootMargin: "2500px 0px" });
+        $$(".comic-page").forEach((page) => s.readerUnloadObserver.observe(page));
+        attachComicReaderScroll();
+        updateComicPageIndicator();
       }
 
       async function loadComicAuth() {
@@ -404,7 +512,7 @@
           } finally {
             s.authLoading = false;
             s.authRequest = null;
-            if (ctx.state.view === "comic") render(false);
+            if (ctx.state.view === "comic" && !s.reader) render(false);
           }
           return s.auth;
         })();
@@ -428,7 +536,7 @@
           form.reset();
           ctx.updateAuthStatus(s.auth);
           ctx.toast(`已登录 18comic：${comicUserName(s.auth)}`);
-          if (ctx.state.view === "comic") render(false);
+          if (ctx.state.view === "comic" && !s.reader) render(false);
         } catch (error) {
           s.auth = { ...(s.auth || {}), error: String(error) };
           ctx.renderAccountPanel();
@@ -445,7 +553,7 @@
         try {
           s.auth = await invoke("auth_logout", { provider: "comic" });
           ctx.updateAuthStatus(s.auth);
-          if (ctx.state.view === "comic") render(false);
+          if (ctx.state.view === "comic" && !s.reader) render(false);
           toast("已退出 18comic，已下载的漫画缓存不受影响");
         } catch (error) { toast(error, "error"); }
       }
@@ -455,7 +563,7 @@
         s.checkinLoading = true;
         renderActions();
         ctx.renderAccountPanel();
-        if (ctx.state.view === "comic") render(false);
+        if (ctx.state.view === "comic" && !s.reader) render(false);
         try {
           const result = await invoke("comic_checkin");
           const message = result?.already ? `今日已签到：${result.message || "无需重复签到"}` : `签到成功：${result?.message || "已完成"}`;
@@ -467,7 +575,7 @@
         } finally {
           s.checkinLoading = false;
           ctx.renderAccountPanel();
-          if (ctx.state.view === "comic") render(false);
+          if (ctx.state.view === "comic" && !s.reader) render(false);
         }
       }
 
@@ -547,7 +655,7 @@
           await loadComic("month", "", 1, false);
           if (!s.error && s.items.length) {
             s.fallbackNote = "本周榜单暂无数据，已自动显示月榜";
-            if (ctx.state.view === "comic") render(false);
+            if (ctx.state.view === "comic" && !s.reader) render(false);
           }
         }
       }
@@ -561,9 +669,14 @@
 
       function deactivate() {
         clearComicPageQueue();
+        detachComicReaderScroll();
         if (s.readerObserver) {
           s.readerObserver.disconnect();
           s.readerObserver = null;
+        }
+        if (s.readerUnloadObserver) {
+          s.readerUnloadObserver.disconnect();
+          s.readerUnloadObserver = null;
         }
       }
 
@@ -572,9 +685,14 @@
         ++s.readerRequest;
         s.readerLoading = false;
         clearComicPageQueue();
+        detachComicReaderScroll();
         if (s.readerObserver) {
           s.readerObserver.disconnect();
           s.readerObserver = null;
+        }
+        if (s.readerUnloadObserver) {
+          s.readerUnloadObserver.disconnect();
+          s.readerUnloadObserver = null;
         }
       }
 
@@ -600,6 +718,19 @@
           }
           case "comic-prev": if (s.page > 1) await loadComic(s.tab, s.keyword, s.page - 1, false); break;
           case "comic-next": if (s.hasMore) await loadComic(s.tab, s.keyword, s.page + 1, false); break;
+          case "comic-prev-page": scrollToComicPage(currentComicPageIndex() - 1); break;
+          case "comic-next-page": scrollToComicPage(currentComicPageIndex() + 1); break;
+          case "comic-fit-toggle": {
+            s.fitWidth = !s.fitWidth;
+            localStorage.setItem("moe-koo-rs-comic-fit", s.fitWidth ? "1" : "0");
+            applyComicFitWidth();
+            element.classList.toggle("active", s.fitWidth);
+            element.setAttribute("aria-pressed", String(s.fitWidth));
+            const label = element.querySelector("span");
+            if (label) label.textContent = s.fitWidth ? "适合宽度" : "原始大小";
+            updateComicPageIndicator();
+            break;
+          }
           case "comic-open-album": await openComicAlbum(element.dataset.id); break;
           case "comic-back":
             s.detail = null;
